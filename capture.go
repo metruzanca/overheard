@@ -2,24 +2,24 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// audioDevice is a PipeWire node we can record from. For the system track
-// this is the monitor node of the default sink, not the sink itself.
+// audioDevice is a PulseAudio-visible device. For the system track this is
+// the monitor of the default sink, which PipeWire only exposes through the
+// Pulse compatibility layer. Recording a sink directly with pw-record links
+// to the microphone instead, so capture goes through parec.
 type audioDevice struct {
-	ID   int
 	Name string
+	Sink bool
 }
 
 func (d audioDevice) String() string {
@@ -32,8 +32,7 @@ func (d audioDevice) String() string {
 var defaultKeyPattern = regexp.MustCompile(`key:'(default\.audio\.(?:source|sink))' value:'\{"name":"([^"]+)"\}'`)
 
 // resolveDefaults asks PipeWire which source and sink are the current
-// defaults. It returns the mic as the default source and the system device as
-// the monitor of the default sink.
+// defaults, and turns the sink into its monitor source.
 func resolveDefaults(ctx context.Context) (mic, sink audioDevice, err error) {
 	out, err := exec.CommandContext(ctx, "pw-metadata", "-n", "default").Output()
 	if err != nil {
@@ -44,26 +43,7 @@ func resolveDefaults(ctx context.Context) (mic, sink audioDevice, err error) {
 	if micName == "" || sinkName == "" {
 		return audioDevice{}, audioDevice{}, fmt.Errorf("pipewire did not report a default microphone and sink")
 	}
-
-	nodes, err := pipewireNodes(ctx)
-	if err != nil {
-		return audioDevice{}, audioDevice{}, err
-	}
-
-	mic, ok := findNode(nodes, micName, "Audio/Source")
-	if !ok {
-		return audioDevice{}, audioDevice{}, fmt.Errorf("default microphone %q is not available", micName)
-	}
-	// PipeWire exposes the monitor of a sink as an Audio/Source node that
-	// carries the sink's name.
-	sink, ok = findNode(nodes, sinkName, "Audio/Source")
-	if !ok {
-		sink, ok = findNode(nodes, sinkName, "Audio/Sink")
-	}
-	if !ok {
-		return audioDevice{}, audioDevice{}, fmt.Errorf("default audio output %q is not available", sinkName)
-	}
-	return mic, sink, nil
+	return audioDevice{Name: micName}, audioDevice{Name: sinkName + ".monitor", Sink: true}, nil
 }
 
 // parseDefaults reads the two default metadata keys out of pw-metadata's
@@ -80,47 +60,20 @@ func parseDefaults(out string) (mic, sink string) {
 	return mic, sink
 }
 
-type pwNode struct {
-	ID   int `json:"id"`
-	Info struct {
-		Props map[string]any `json:"props"`
-	} `json:"info"`
-}
-
-func (n pwNode) prop(key string) string {
-	v, _ := n.Info.Props[key].(string)
-	return v
-}
-
-func pipewireNodes(ctx context.Context) ([]pwNode, error) {
-	out, err := exec.CommandContext(ctx, "pw-dump").Output()
-	if err != nil {
-		return nil, fmt.Errorf("dump pipewire nodes: %w", err)
-	}
-	var nodes []pwNode
-	if err := json.Unmarshal(out, &nodes); err != nil {
-		return nil, fmt.Errorf("parse pipewire nodes: %w", err)
-	}
-	return nodes, nil
-}
-
-func findNode(nodes []pwNode, name, class string) (audioDevice, bool) {
-	for _, n := range nodes {
-		if n.prop("node.name") == name && n.prop("media.class") == class {
-			return audioDevice{ID: n.ID, Name: name}, true
-		}
-	}
-	return audioDevice{}, false
-}
-
-// deviceMuted reports whether PipeWire has the device muted. It is advisory:
-// a muted device still records silence, so the UI warns instead of refusing.
+// deviceMuted reports whether PulseAudio has the device muted. It is
+// advisory: a muted device still records silence, so the UI warns instead of
+// refusing to start.
 func deviceMuted(ctx context.Context, dev audioDevice) bool {
-	out, err := exec.CommandContext(ctx, "wpctl", "get-volume", strconv.Itoa(dev.ID)).Output()
+	name := strings.TrimSuffix(dev.Name, ".monitor")
+	arg := "get-source-mute"
+	if dev.Sink {
+		arg = "get-sink-mute"
+	}
+	out, err := exec.CommandContext(ctx, "pactl", arg, name).Output()
 	if err != nil {
 		return false
 	}
-	return strings.Contains(string(out), "[MUTED]")
+	return strings.Contains(string(out), "Mute: yes")
 }
 
 // part is one contiguous recording from one device. A track is assembled from
@@ -135,6 +88,7 @@ type part struct {
 	DurationMs int64
 
 	cmd  *exec.Cmd
+	log  *partLog
 	done chan struct{}
 	err  error
 }
@@ -151,7 +105,7 @@ const (
 )
 
 // recorder captures the mic and the system monitor into raw PCM parts and
-// rotates parts when PipeWire's defaults change.
+// rotates parts when PulseAudio's defaults change.
 type recorder struct {
 	session *session
 	started time.Time
@@ -209,6 +163,7 @@ func (r *recorder) startPart(origin string, dev audioDevice) error {
 		Device:  dev,
 		StartMs: time.Since(r.started).Milliseconds(),
 		File:    file,
+		log:     &partLog{origin: origin},
 		done:    make(chan struct{}),
 	}
 
@@ -216,15 +171,18 @@ func (r *recorder) startPart(origin string, dev audioDevice) error {
 	if err != nil {
 		return fmt.Errorf("create part file: %w", err)
 	}
-	cmd := exec.Command("pw-record",
-		"--target", strconv.Itoa(dev.ID),
-		"--rate", strconv.Itoa(sampleRate),
-		"--channels", strconv.Itoa(channels),
-		"--format", "s16",
+	// parec speaks to the Pulse compatibility layer, where monitor sources
+	// actually exist.
+	cmd := exec.Command("parec",
+		"--device", dev.Name,
+		"--format", "s16le",
+		"--rate", fmt.Sprint(sampleRate),
+		"--channels", fmt.Sprint(channels),
+		"--latency-msec", "100",
 		"--raw",
-		file,
 	)
-	cmd.Stderr = &partLog{origin: origin}
+	cmd.Stdout = f
+	cmd.Stderr = p.log
 	if err := cmd.Start(); err != nil {
 		f.Close()
 		return fmt.Errorf("start recorder for %s: %w", origin, err)
@@ -241,12 +199,16 @@ func (r *recorder) startPart(origin string, dev audioDevice) error {
 		}
 		p.DurationMs = p.durationMs()
 		if waitErr != nil {
-			p.err = waitErr
+			if tail := p.log.Last(); tail != "" {
+				p.err = fmt.Errorf("%w: %s", waitErr, tail)
+			} else {
+				p.err = waitErr
+			}
 		}
 		close(p.done)
-		if waitErr != nil && r.isRunning() {
+		if p.err != nil && r.isRunning() {
 			if r.onFault != nil {
-				r.onFault(origin, fmt.Errorf("recorder for %s stopped: %w", origin, waitErr))
+				r.onFault(origin, fmt.Errorf("recorder for %s stopped: %w", origin, p.err))
 			}
 		}
 	}()
@@ -362,12 +324,27 @@ func (r *recorder) stop(ctx context.Context) []*part {
 	return out
 }
 
-type partLog struct{ origin string }
+// partLog keeps the last line of a recorder's stderr so a startup failure can
+// explain itself instead of only reporting an exit status.
+type partLog struct {
+	origin string
+	mu     sync.Mutex
+	last   string
+}
 
 func (l *partLog) Write(p []byte) (int, error) {
 	msg := strings.TrimSpace(string(p))
 	if msg != "" {
+		l.mu.Lock()
+		l.last = msg
+		l.mu.Unlock()
 		logf("capture[%s]: %s", l.origin, msg)
 	}
 	return len(p), nil
+}
+
+func (l *partLog) Last() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.last
 }

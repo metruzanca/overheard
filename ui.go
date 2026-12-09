@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/glib"
@@ -42,6 +43,7 @@ type ui struct {
 	sess       *session
 	ticks      int
 	restoring  bool
+	hasError   bool
 }
 
 func buildUI(app *appState, gapp *adw.Application) *ui {
@@ -271,11 +273,12 @@ func (u *ui) setDevice(origin string, dev audioDevice) {
 		if origin == originSystem {
 			label = u.systemLabel
 		}
-		text := dev.Name
+		text := prettyDeviceName(dev.Name)
 		if deviceMuted(u.app.ctx, dev) {
 			text += " (muted)"
 		}
 		label.SetLabel(text)
+		label.SetTooltipText(dev.Name)
 	})
 }
 
@@ -299,6 +302,7 @@ func (u *ui) setIdle() {
 		u.rec = nil
 		u.sess = nil
 		u.status.SetLabel("Idle")
+		u.hasError = false
 		u.elapsed.SetVisible(false)
 		u.toggleButton.SetLabel("Start recording")
 		u.toggleButton.RemoveCssClass("destructive-action")
@@ -310,14 +314,16 @@ func (u *ui) setIdle() {
 func (u *ui) setBusy(busy bool, msg string) {
 	idle(func() {
 		u.toggleButton.SetSensitive(!busy)
+		u.retry.SetSensitive(!busy)
 		if busy {
+			u.hasError = false
 			u.status.SetLabel("Working")
 			u.setProgressVisible(true)
 			u.setProgress(0, msg)
 			return
 		}
 		u.setProgressVisible(false)
-		if u.rec == nil {
+		if u.rec == nil && !u.hasError {
 			u.setIdle()
 		}
 	})
@@ -341,13 +347,13 @@ func (u *ui) setProgress(frac float64, msg string) {
 func (u *ui) setProgressVisible(visible bool) {
 	u.progress.SetVisible(visible)
 	u.progressText.SetVisible(visible)
-	if !visible {
-		u.progressText.RemoveCssClass("error")
-	}
+	u.progressText.RemoveCssClass("error")
+	u.progressText.AddCssClass("dim-label")
 }
 
 func (u *ui) showError(msg string) {
 	idle(func() {
+		u.hasError = true
 		u.status.SetLabel("Something went wrong")
 		u.progress.SetVisible(false)
 		u.progressText.RemoveCssClass("dim-label")
@@ -509,6 +515,19 @@ func (u *ui) showDetail(s sessionSummary) {
 	} else {
 		u.buffer.SetText("No transcript yet.", -1)
 	}
+}
+
+func prettyDeviceName(name string) string {
+	n := name
+	for _, prefix := range []string{"alsa_input.", "alsa_output."} {
+		n = strings.TrimPrefix(n, prefix)
+	}
+	for _, suffix := range []string{".monitor", ".analog-stereo", ".mono-fallback", ".iec958-stereo", ".hdmi-stereo"} {
+		n = strings.TrimSuffix(n, suffix)
+	}
+	n = strings.ReplaceAll(n, "_", " ")
+	n = strings.ReplaceAll(n, "usb-", "")
+	return n
 }
 
 func (u *ui) present() {

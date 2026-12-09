@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 )
 
 // appState owns everything that outlives a single window: the model, the
@@ -24,7 +25,7 @@ type appState struct {
 	model modelSet
 	busy  bool
 
-	ui *ui
+	ui atomic.Pointer[ui]
 }
 
 func newAppState(sessionsDir, modelsDir string) *appState {
@@ -32,13 +33,19 @@ func newAppState(sessionsDir, modelsDir string) *appState {
 	return &appState{sessionsDir: sessionsDir, modelsDir: modelsDir, ctx: ctx, cancel: cancel}
 }
 
-func (a *appState) attachUI(u *ui) {
+func (a *appState) attachUI(u *ui) { a.ui.Store(u) }
+
+func (a *appState) getUI() *ui { return a.ui.Load() }
+
+// state is a consistent snapshot for a freshly opened window.
+func (a *appState) state() (*recorder, *session, bool) {
 	a.mu.Lock()
-	a.ui = u
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	return a.rec, a.sess, a.busy
 }
 
 func (a *appState) start() {
+	ui := a.getUI()
 	a.mu.Lock()
 	if a.rec != nil || a.busy {
 		a.mu.Unlock()
@@ -47,13 +54,13 @@ func (a *appState) start() {
 	a.busy = true
 	a.mu.Unlock()
 
-	if a.ui != nil {
-		a.ui.setBusy(true, "Preparing")
+	if ui != nil {
+		ui.setBusy(true, "Preparing")
 	}
 
 	m, err := ensureModel(a.ctx, a.modelsDir, func(done, total int64) {
-		if a.ui != nil {
-			a.ui.setProgress(float64(done)/float64(total), fmt.Sprintf("Downloading model, %d%%", 100*done/total))
+		if u := a.getUI(); u != nil {
+			u.setProgress(float64(done)/float64(total), fmt.Sprintf("Downloading model, %d%%", 100*done/total))
 		}
 	})
 	if err != nil {
@@ -68,13 +75,13 @@ func (a *appState) start() {
 
 	r := newRecorder(s)
 	r.onDevices = func(origin string, dev audioDevice) {
-		if a.ui != nil {
-			a.ui.setDevice(origin, dev)
+		if u := a.getUI(); u != nil {
+			u.setDevice(origin, dev)
 		}
 	}
 	r.onFault = func(origin string, err error) {
-		if a.ui != nil {
-			a.ui.showError(err.Error())
+		if u := a.getUI(); u != nil {
+			u.showError(err.Error())
 		}
 	}
 	if err := r.start(a.ctx); err != nil {
@@ -90,26 +97,28 @@ func (a *appState) start() {
 	a.busy = false
 	a.mu.Unlock()
 
-	if a.ui != nil {
-		a.ui.setRecording(s, r)
+	if ui != nil {
+		ui.setRecording(s, r)
 	}
 	logf("recording session %s to %s", s.Manifest.ID, s.Dir)
 }
 
 func (a *appState) finishStart(err error) {
+	ui := a.getUI()
 	a.mu.Lock()
 	a.busy = false
 	a.mu.Unlock()
-	if a.ui != nil {
-		a.ui.setBusy(false, "")
+	if ui != nil {
+		ui.setBusy(false, "")
 		if err != nil {
-			a.ui.showError(err.Error())
+			ui.showError(err.Error())
 		}
 	}
 	logf("could not start recording: %v", err)
 }
 
 func (a *appState) stop() {
+	ui := a.getUI()
 	a.mu.Lock()
 	r, s, m := a.rec, a.sess, a.model
 	a.rec, a.sess = nil, nil
@@ -118,13 +127,14 @@ func (a *appState) stop() {
 		return
 	}
 
-	if a.ui != nil {
-		a.ui.setBusy(true, "Stopping recording")
+	if ui != nil {
+		ui.setBusy(true, "Stopping recording")
 	}
 	parts := r.stop(a.ctx)
-	if a.ui != nil {
-		a.ui.setIdle()
-		a.ui.setBusy(true, "Saving audio")
+	if ui != nil {
+		ui.setIdle()
+		ui.setBusy(true, "Saving audio")
+		ui.refreshSessions()
 	}
 
 	a.mu.Lock()
@@ -137,16 +147,16 @@ func (a *appState) stop() {
 		a.busy = false
 		a.mu.Unlock()
 		if err != nil {
-			if a.ui != nil {
-				a.ui.showError(err.Error())
-				a.ui.setBusy(false, "")
+			if ui != nil {
+				ui.showError(err.Error())
+				ui.setBusy(false, "")
 			}
 			return
 		}
 		logf("session %s finished: %s", s.Manifest.ID, filepath.Join(s.Dir, "transcript.md"))
-		if a.ui != nil {
-			a.ui.setBusy(false, "")
-			a.ui.refreshSessions()
+		if ui != nil {
+			ui.setBusy(false, "")
+			ui.refreshSessions()
 		}
 	}()
 }
@@ -163,8 +173,8 @@ func (a *appState) toggle() {
 }
 
 func (a *appState) progress(frac float64, msg string) {
-	if a.ui != nil {
-		a.ui.setProgress(frac, msg)
+	if ui := a.getUI(); ui != nil {
+		ui.setProgress(frac, msg)
 	}
 }
 
@@ -184,9 +194,9 @@ func (a *appState) retry(dir string) {
 			a.mu.Lock()
 			a.busy = false
 			a.mu.Unlock()
-			if a.ui != nil {
-				a.ui.setBusy(false, "")
-				a.ui.refreshSessions()
+			if u := a.getUI(); u != nil {
+				u.setBusy(false, "")
+				u.refreshSessions()
 			}
 		}()
 
@@ -200,8 +210,8 @@ func (a *appState) retry(dir string) {
 			a.finishRetry(err)
 			return
 		}
-		if a.ui != nil {
-			a.ui.setBusy(true, "Preparing session")
+		if u := a.getUI(); u != nil {
+			u.setBusy(true, "Preparing session")
 		}
 		if err := a.recover(s, m); err != nil {
 			a.finishRetry(err)
@@ -212,8 +222,8 @@ func (a *appState) retry(dir string) {
 }
 
 func (a *appState) finishRetry(err error) {
-	if a.ui != nil {
-		a.ui.showError(err.Error())
+	if ui := a.getUI(); ui != nil {
+		ui.showError(err.Error())
 	}
 	logf("retry failed: %v", err)
 }
@@ -251,7 +261,7 @@ func partsFromManifest(s *session) []*part {
 		p := &part{
 			Index:      meta.Index,
 			Origin:     meta.Origin,
-			Device:     audioDevice{ID: meta.DeviceID, Name: meta.Device},
+			Device:     audioDevice{Name: meta.Device, Sink: strings.HasSuffix(meta.Device, ".monitor")},
 			StartMs:    meta.StartMs,
 			DurationMs: meta.DurationMs,
 			File:       file,
@@ -274,14 +284,12 @@ func (a *appState) shutdown() {
 
 	if r != nil {
 		parts := r.stop(context.Background())
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := finalizeAudio(ctx, s, parts, nil); err != nil {
+		if err := finalizeAudio(context.Background(), s, parts, nil); err != nil {
 			logf("shutdown: %v", err)
 		} else {
 			s.setStatus(statusPending, "")
 			logf("shutdown: audio saved for %s", s.Manifest.ID)
 		}
-		cancel()
 	}
 	if busy {
 		logf("shutdown while a session was being finalized; it will be offered for retry on next launch")

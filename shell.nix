@@ -12,8 +12,10 @@ pkgs.mkShell {
   buildInputs = [
     pkgs.gtk4
     pkgs.libadwaita
-    # Capture and encoding.
+    # Capture and encoding. parec and pactl come from PulseAudio, which is
+    # how PipeWire exposes sink monitors.
     pkgs.pipewire
+    pkgs.pulseaudio
     pkgs.ffmpeg
     # Local speech recognition (Parakeet via sherpa-onnx).
     pkgs.sherpa-onnx

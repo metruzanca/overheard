@@ -39,7 +39,7 @@ go run . -models-dir DIR        # choose where the model lives
 
 ## How it works
 
-- The default source is the mic. The default sink's monitor is the system audio.
+- Capture goes through the PulseAudio compatibility layer. The mic is `@DEFAULT_SOURCE@` and the system track is the default sink's `.monitor` source, both recorded with `parec`. PipeWire does not expose those monitor nodes to `pw-record`.
 - Both defaults are polled once a second. A change rotates a part and keeps the session going.
 - Parts are raw 48 kHz stereo PCM until Stop, then assembled with silence gaps into one timeline per track.
 - ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition.
@@ -51,4 +51,5 @@ go run . -models-dir DIR        # choose where the model lives
 - Use headphones. With speakers, the mic records the system audio too and words appear twice.
 - Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time.
 - The intermediate WAV has a 4 GB limit, roughly six hours per session.
+- Requires the PulseAudio compatibility service (`pipewire-pulse`), which is standard on NixOS GNOME.
 - The app expects its tools on `PATH`; run it from the project shell. A packaged wrapper is not done yet.

@@ -22,4 +22,5 @@ Poll PipeWire's default source and sink once a second. When a default changes, c
 
 - Pin devices at Start: rejected because it silently drops the new device.
 - Stop the session on any device change: rejected because a headset switch would end the recording.
-- Follow the default at the audio layer with a single long-lived stream: not possible with `pw-record`, which stays linked to the node it started on.
+- Follow the default at the audio layer with a single long-lived stream: not possible, because a PulseAudio stream stays linked to the device it started on.
+- Capture the sink directly with `pw-record --target`: rejected after testing. WirePlumber ignores the target on a sink and links the recording to the microphone. Sink monitors are only reliably reachable as PulseAudio monitor sources, so capture uses `parec`.

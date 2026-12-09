@@ -22,7 +22,7 @@ The vocabulary of Overheard. One recording product, one language.
 
 ## Device
 
-**What it is**: The PipeWire node a recording currently comes from. It can change during a session when the default mic or sink changes.
+**What it is**: The audio device a recording currently comes from, as seen through PipeWire's PulseAudio compatibility layer. It can change during a session when the default mic or sink changes.
 
 **Not**: The same thing as an origin. A headset swap changes the device, never the origin.
 

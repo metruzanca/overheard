@@ -63,7 +63,7 @@ func idle(fn func()) {
 }
 
 func runGUI(a *appState) {
-	for _, tool := range []string{"pw-record", "pw-metadata", "pw-dump", "ffmpeg", "sherpa-onnx-offline"} {
+	for _, tool := range pipelineTools {
 		if err := requireTool(tool); err != nil {
 			log.Fatal(err)
 		}
@@ -76,14 +76,29 @@ func runGUI(a *appState) {
 		if u == nil {
 			u = buildUI(a, gapp)
 			a.attachUI(u)
-			u.setIdle()
 			u.refreshSessions()
+			rec, sess, busy := a.state()
+			switch {
+			case rec != nil:
+				u.setRecording(sess, rec)
+			case busy:
+				u.setBusy(true, "Working")
+			default:
+				u.setIdle()
+			}
 		}
 		return u
 	}
 
+	var t *tray
 	onActivate := func(gio.Application) {
-		ensureUI().present()
+		w := ensureUI()
+		if t != nil {
+			// Closing the window should only hide it when the tray can
+			// bring it back.
+			w.win.SetHideOnClose(true)
+		}
+		w.present()
 	}
 	gapp.ConnectActivate(&onActivate)
 
@@ -102,7 +117,8 @@ func runGUI(a *appState) {
 	gapp.SetAccelsForAction("app.toggle-recording", []string{"<Control>r"})
 	gapp.SetAccelsForAction("app.quit", []string{"<Control>q"})
 
-	t, err := startTray(
+	var err error
+	t, err = startTray(
 		func() { idle(func() { ensureUI().present() }) },
 		func() { go a.toggle() },
 		func() { idle(func() { a.shutdown(); gapp.Quit() }) },
@@ -111,15 +127,6 @@ func runGUI(a *appState) {
 		log.Printf("tray icon unavailable: %v", err)
 	} else {
 		gapp.Hold()
-	}
-
-	// Hide on close only when the tray can bring the window back.
-	onActivate = func(gio.Application) {
-		w := ensureUI()
-		if t != nil {
-			w.win.SetHideOnClose(true)
-		}
-		w.present()
 	}
 
 	// Our own flags are not GApplication options.
@@ -190,8 +197,10 @@ func progressPrinter(last *string) progressFunc {
 	}
 }
 
+var pipelineTools = []string{"parec", "pactl", "pw-metadata", "ffmpeg", "sherpa-onnx-offline"}
+
 func checkPipelineTools() error {
-	for _, tool := range []string{"pw-record", "pw-metadata", "pw-dump", "ffmpeg", "sherpa-onnx-offline"} {
+	for _, tool := range pipelineTools {
 		if _, err := exec.LookPath(tool); err != nil {
 			return fmt.Errorf("%s is not on PATH; run inside the project nix shell", tool)
 		}

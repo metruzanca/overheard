@@ -43,7 +43,6 @@ type partMeta struct {
 	Index      int    `json:"index"`
 	Origin     string `json:"origin"`
 	Device     string `json:"device"`
-	DeviceID   int    `json:"device_id"`
 	StartMs    int64  `json:"start_ms"`
 	DurationMs int64  `json:"duration_ms"`
 }
@@ -75,7 +74,7 @@ func createSession(root string) (*session, error) {
 	id := now.Format("20060102-150405")
 	dir := filepath.Join(root, id)
 	for n := 2; ; n++ {
-		err := os.Mkdir(dir, 0o755)
+		err := os.Mkdir(dir, 0o700)
 		if err == nil {
 			break
 		}
@@ -85,7 +84,7 @@ func createSession(root string) (*session, error) {
 		dir = filepath.Join(root, fmt.Sprintf("%s-%d", id, n))
 		id = fmt.Sprintf("%s-%d", now.Format("20060102-150405"), n)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "parts"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "parts"), 0o700); err != nil {
 		return nil, err
 	}
 	s := &session{Dir: dir, Manifest: sessionManifest{
@@ -148,7 +147,6 @@ func (s *session) setParts(parts []*part) {
 			Index:      p.Index,
 			Origin:     p.Origin,
 			Device:     p.Device.Name,
-			DeviceID:   p.Device.ID,
 			StartMs:    p.StartMs,
 			DurationMs: p.DurationMs,
 		})
@@ -182,18 +180,6 @@ func (s *session) track(origin string) string {
 		return ""
 	}
 	return filepath.Join(s.Dir, name)
-}
-
-func (s *session) partsFor(origin string) []partMeta {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []partMeta
-	for _, p := range s.Manifest.Parts {
-		if p.Origin == origin {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 // sessionSummary is what the browser lists.
