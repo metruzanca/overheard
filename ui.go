@@ -32,6 +32,7 @@ type ui struct {
 	media    *gtk.MediaFile
 	reveal   *gtk.Button
 	retry    *gtk.Button
+	delete   *gtk.Button
 
 	keep       []any
 	selected   *sessionSummary
@@ -212,6 +213,21 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.keep = append(u.keep, &onRetry)
 	u.retry.ConnectClicked(&onRetry)
 	actions.Append(&u.retry.Widget)
+
+	u.delete = gtk.NewButtonWithLabel("Delete")
+	u.delete.AddCssClass("destructive-action")
+	u.delete.SetVisible(false)
+	u.delete.SetTooltipText("Delete this session")
+	var onDelete func(gtk.Button)
+	onDelete = func(gtk.Button) {
+		if u.selected != nil {
+			u.confirmDelete(*u.selected)
+		}
+	}
+	u.keep = append(u.keep, &onDelete)
+	u.delete.ConnectClicked(&onDelete)
+	actions.Append(&u.delete.Widget)
+
 	detail.Append(&actions.Widget)
 
 	box.Append(&detail.Widget)
@@ -395,12 +411,56 @@ func (u *ui) refreshSessions() {
 		return
 	}
 	// The selected session disappeared; clear the detail pane.
+	u.clearDetail()
+}
+
+func (u *ui) clearDetail() {
 	u.selected = nil
+	u.renderedID = ""
+	u.renderedSt = ""
+	if u.media != nil {
+		u.media.Pause()
+		u.media = nil
+	}
+	u.mediaDir = ""
 	u.title.SetLabel("Select a session")
 	u.buffer.SetText("", -1)
 	u.controls.SetVisible(false)
 	u.retry.SetVisible(false)
 	u.reveal.SetVisible(false)
+	u.delete.SetVisible(false)
+}
+
+func (u *ui) confirmDelete(s sessionSummary) {
+	dialog := adw.NewMessageDialog(&u.win.Window,
+		"Delete session?",
+		"The audio and transcript from "+s.StartedAt.Format("2006-01-02 15:04")+" will be removed. This cannot be undone.")
+	dialog.AddResponse("cancel", "Cancel")
+	dialog.AddResponse("delete", "Delete")
+	dialog.SetResponseAppearance("delete", adw.ResponseDestructiveValue)
+	dialog.SetDefaultResponse("cancel")
+	dialog.SetCloseResponse("cancel")
+	dialog.SetModal(true)
+	dialog.SetTransientFor(&u.win.Window)
+
+	var onResponse func(adw.MessageDialog, string)
+	onResponse = func(_ adw.MessageDialog, id string) {
+		dialog.Close()
+		if id != "delete" {
+			return
+		}
+		if err := u.app.deleteSession(s.Dir); err != nil {
+			u.showError(err.Error())
+			return
+		}
+		if u.selected != nil && u.selected.Dir == s.Dir {
+			u.clearDetail()
+		}
+		u.refreshSessions()
+	}
+	dialog.ConnectResponse(&onResponse)
+	u.keep = append(u.keep, &onResponse, dialog)
+	dialog.Present()
 }
 
 func (u *ui) buildRow(s sessionSummary) *gtk.ListBoxRow {
@@ -474,6 +534,14 @@ func (u *ui) showDetail(s sessionSummary) {
 	u.title.SetLabel(s.StartedAt.Format("2006-01-02 15:04"))
 	u.reveal.SetVisible(true)
 	u.retry.SetVisible(s.Status != statusDone || !s.HasText)
+	u.delete.SetVisible(true)
+	if ok, why := u.app.canDelete(s.Dir); ok {
+		u.delete.SetSensitive(true)
+		u.delete.SetTooltipText("Delete this session")
+	} else {
+		u.delete.SetSensitive(false)
+		u.delete.SetTooltipText(why)
+	}
 
 	mix := filepath.Join(s.Dir, "mix.opus")
 	if s.HasAudio && fileExists(mix) {

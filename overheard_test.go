@@ -198,3 +198,62 @@ func TestRenderMarkdownHasNoMetadata(t *testing.T) {
 		t.Errorf("renderMarkdown = %q, want %q", got, want)
 	}
 }
+
+func TestDeleteSession(t *testing.T) {
+	root := t.TempDir()
+	a := newAppState(root, t.TempDir())
+
+	s, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "transcript.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.deleteSession(s.Dir); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := os.Stat(s.Dir); !os.IsNotExist(err) {
+		t.Errorf("session directory still exists")
+	}
+
+	if err := a.deleteSession(t.TempDir()); err == nil {
+		t.Errorf("expected a refusal for a directory outside the sessions root")
+	}
+	if err := a.deleteSession(root); err == nil {
+		t.Errorf("expected a refusal for the sessions root")
+	}
+
+	busy, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.busy = true
+	a.mu.Unlock()
+	if err := a.deleteSession(busy.Dir); err == nil {
+		t.Errorf("expected a refusal while busy")
+	}
+	a.mu.Lock()
+	a.busy = false
+	a.mu.Unlock()
+
+	active, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.rec = &recorder{}
+	a.sess = active
+	a.mu.Unlock()
+	if err := a.deleteSession(active.Dir); err == nil {
+		t.Errorf("expected a refusal while recording")
+	}
+	a.mu.Lock()
+	a.rec, a.sess = nil, nil
+	a.mu.Unlock()
+
+	if err := a.deleteSession(active.Dir); err != nil {
+		t.Errorf("delete after stopping: %v", err)
+	}
+}

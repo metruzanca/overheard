@@ -274,6 +274,46 @@ func partsFromManifest(s *session) []*part {
 	return out
 }
 
+// canDelete reports whether a session may be removed right now. A live
+// recording or a running pipeline owns its files.
+func (a *appState) canDelete(dir string) (bool, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.canDeleteLocked(dir)
+}
+
+func (a *appState) canDeleteLocked(dir string) (bool, string) {
+	if a.busy {
+		return false, "wait for the current session to finish"
+	}
+	if a.rec != nil && a.sess != nil && a.sess.Dir == dir {
+		return false, "stop the recording first"
+	}
+	return true, ""
+}
+
+// deleteSession removes a finished session's audio and transcript. The path
+// must be a direct child of the sessions root.
+func (a *appState) deleteSession(dir string) error {
+	root := filepath.Clean(a.sessionsDir)
+	dir = filepath.Clean(dir)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsRune(rel, os.PathSeparator) {
+		return fmt.Errorf("refusing to delete %s: not a session directory", dir)
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ok, why := a.canDeleteLocked(dir); !ok {
+		return fmt.Errorf("cannot delete session: %s", why)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	logf("deleted session %s", dir)
+	return nil
+}
+
 // discard stops the current recording and removes its session folder without
 // transcribing anything.
 func (a *appState) discard() {

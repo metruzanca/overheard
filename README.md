@@ -16,6 +16,8 @@ Start and stop from the window button, the tray item, or `Ctrl+R`. Closing the w
 
 Quitting during a recording opens a confirmation with three choices: cancel, save the audio for later transcription, or discard the recording entirely.
 
+In the Sessions page, select a session to read it and play it back. The same pane can open its folder, retry an unfinished transcription, or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted.
+
 ## Output
 
 ```
