@@ -25,6 +25,17 @@ jobs:
           manifest-path: flatpak/io.github.metruzanca.Overheard.yml
           branch: stable
 
+      - name: Smoke test the bundle
+        run: |
+          flatpak install --user -y --noninteractive io.github.metruzanca.Overheard.flatpak
+          flatpak run --command=sh io.github.metruzanca.Overheard -c '
+            for tool in parec pactl ffmpeg sherpa-onnx-offline; do
+              command -v "$tool" >/dev/null || exit 1
+            done
+            ldd /app/bin/overheard | grep "not found" && exit 1
+            exit 0
+          '
+
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
