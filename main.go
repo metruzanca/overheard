@@ -12,6 +12,7 @@ func main() {
 	modelsDir := flag.String("models-dir", overheard.DefaultModelsDir(), "directory that holds speech models")
 	recordFor := flag.Duration("record", 0, "record for this duration without a UI, then exit")
 	transcribeDir := flag.String("transcribe", "", "transcribe an existing session directory, then exit")
+	hidden := flag.Bool("hidden", false, "start in the tray without opening the window")
 	flag.Parse()
 
 	app := overheard.New(*sessionsDir, *modelsDir)
@@ -28,5 +29,5 @@ func main() {
 		}
 		return
 	}
-	app.RunGUI()
+	app.RunGUI(*hidden)
 }

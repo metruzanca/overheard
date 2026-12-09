@@ -2,6 +2,7 @@ package overheard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -37,8 +38,10 @@ func idle(fn func()) {
 	glib.IdleAdd(&cb, 0)
 }
 
-// RunGUI starts the GTK application and blocks until it exits.
-func (a *App) RunGUI() {
+// RunGUI starts the GTK application and blocks until it exits. When hidden is
+// true and a tray is available, the first activation from an autostart launch
+// stays in the tray. Later activations still open the window.
+func (a *App) RunGUI(hidden bool) {
 	for _, tool := range pipelineTools {
 		if err := requireTool(tool); err != nil {
 			log.Fatal(err)
@@ -83,22 +86,46 @@ func (a *App) RunGUI() {
 		return u
 	}
 
-	onActivate := func(gio.Application) {
+	// Closing the window should only hide it when the tray can bring it
+	// back.
+	showWindow := func() {
 		w := ensureUI()
 		if t != nil {
-			// Closing the window should only hide it when the tray can
-			// bring it back.
 			w.win.SetHideOnClose(true)
 		}
 		w.present()
 	}
+
+	startupHidden := hidden
+	onActivate := func(gio.Application) {
+		if startupHidden && t != nil {
+			startupHidden = false
+			return
+		}
+		startupHidden = false
+		showWindow()
+	}
 	gapp.ConnectActivate(&onActivate)
+
+	currentSettings := loadSettings()
+	addToggleAction(gapp, "autostart", currentSettings.OpenOnStartup, func(enabled bool) (bool, error) {
+		got, err := setAutostart(a.ctx, enabled)
+		if err != nil {
+			return got, err
+		}
+		currentSettings.OpenOnStartup = got
+		if err := currentSettings.save(); err != nil {
+			logf("autostart: save settings: %v", err)
+		}
+		return got, nil
+	}, func(err error) {
+		idle(func() { ensureUI().showError(err.Error()) })
+	})
 
 	addAction(gapp, "toggle-recording", func() { go a.toggle() })
 	addAction(gapp, "show-sessions", func() {
-		w := ensureUI()
-		w.present()
-		w.stack.SetVisibleChildName("sessions")
+		showWindow()
+		ensureUI().stack.SetVisibleChildName("sessions")
 	})
 	addAction(gapp, "about", func() { showAbout(gapp) })
 	addAction(gapp, "quit", func() {
@@ -110,7 +137,7 @@ func (a *App) RunGUI() {
 
 	var err error
 	t, err = startTray(
-		func() { idle(func() { ensureUI().present() }) },
+		func() { idle(showWindow) },
 		func() { go a.toggle() },
 		func() { idle(func() { requestQuit(a, gapp, ensureUI()) }) },
 	)
@@ -254,10 +281,46 @@ func addAction(app *adw.Application, name string, fn func()) {
 	app.AddAction(action)
 }
 
+// addToggleAction registers a boolean application action. change runs off the
+// main loop because the desktop portal may wait for the user, and returns the
+// state the desktop settled on. A nil result or an error leaves the menu state
+// where it was.
+func addToggleAction(app *adw.Application, name string, initial bool, change func(bool) (bool, error), onError func(error)) {
+	action := gio.NewSimpleActionStateful(name, nil, glib.NewVariantBoolean(initial))
+	var onChangeState func(gio.SimpleAction, uintptr)
+	onChangeState = func(current gio.SimpleAction, _ uintptr) {
+		requested := !current.GetState().GetBoolean()
+		action.SetEnabled(false)
+		go func() {
+			result, err := change(requested)
+			if err != nil {
+				idle(func() { action.SetEnabled(true) })
+				if onError != nil && !errors.Is(err, errAutostartDenied) {
+					onError(err)
+				}
+				return
+			}
+			idle(func() {
+				action.SetEnabled(true)
+				action.SetState(glib.NewVariantBoolean(result))
+			})
+			if result != requested && onError != nil {
+				onError(errAutostartDenied)
+			}
+		}()
+	}
+	action.ConnectChangeState(&onChangeState)
+	idleKeepMu.Lock()
+	idleKeep = append(idleKeep, &onChangeState)
+	idleKeepMu.Unlock()
+	app.AddAction(action)
+}
+
 func buildMenuButton() *gtk.MenuButton {
 	appSection := gio.NewMenu()
 	appSection.Append("Start/Stop Recording", "app.toggle-recording")
 	appSection.Append("Sessions", "app.show-sessions")
+	appSection.Append("Open on Startup", "app.autostart")
 	appSection.Append("About Overheard", "app.about")
 
 	quitSection := gio.NewMenu()
@@ -279,7 +342,7 @@ func showAbout(app *adw.Application) {
 	about.SetApplicationName("Overheard")
 	about.SetApplicationIcon(appID)
 	about.SetDeveloperName("Metru")
-	about.SetVersion("0.3.0")
+	about.SetVersion("0.4.0")
 	about.SetWebsite("https://github.com/metruzanca/overheard")
 
 	active := app.GetActiveWindow()

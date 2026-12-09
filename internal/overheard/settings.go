@@ -1,0 +1,49 @@
+package overheard
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+// settings is the small amount of state that must survive between runs.
+type settings struct {
+	OpenOnStartup bool `json:"open_on_startup"`
+}
+
+func settingsPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "overheard", "settings.json"), nil
+}
+
+func loadSettings() settings {
+	var s settings
+	path, err := settingsPath()
+	if err != nil {
+		return s
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return s
+	}
+	_ = json.Unmarshal(data, &s)
+	return s
+}
+
+func (s settings) save() error {
+	path, err := settingsPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}

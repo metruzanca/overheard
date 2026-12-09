@@ -164,6 +164,49 @@ func TestDefaultSessionsDirUsesMusicDir(t *testing.T) {
 	}
 }
 
+func TestSettingsRoundTrip(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	if got := loadSettings(); got.OpenOnStartup {
+		t.Fatal("fresh settings should start disabled")
+	}
+
+	want := settings{OpenOnStartup: true}
+	if err := want.save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadSettings(); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAutostartFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("FLATPAK_ID", "")
+
+	enabled, err := setAutostartFile(true)
+	if err != nil || !enabled {
+		t.Fatalf("enable = %v, %v", enabled, err)
+	}
+	path := filepath.Join(dir, "autostart", appID+".desktop")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Exec=") || !strings.Contains(string(data), "--hidden") {
+		t.Errorf("autostart entry does not launch hidden: %s", data)
+	}
+
+	enabled, err = setAutostartFile(false)
+	if err != nil || enabled {
+		t.Fatalf("disable = %v, %v", enabled, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("autostart entry still exists: %v", err)
+	}
+}
+
 func TestPunctuationStaysWithPreviousSentence(t *testing.T) {
 	tokens := []string{" yes", ".", " It", " is", "."}
 	times := []float64{0.0, 1.2, 1.3, 1.5, 1.6}
