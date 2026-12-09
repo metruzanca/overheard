@@ -125,7 +125,7 @@ func (t *tray) export() error {
 			"Status":              {Value: "Active"},
 			"WindowId":            {Value: int32(0)},
 			"IconName":            {Value: icon, Writable: true},
-			"IconPixmap":          {Value: []iconPixmap{}},
+			"IconPixmap":          {Value: []iconPixmap{}, Writable: true},
 			"OverlayIconName":     {Value: ""},
 			"OverlayIconPixmap":   {Value: []iconPixmap{}},
 			"AttentionIconName":   {Value: ""},
@@ -232,6 +232,7 @@ func (t *tray) setRecording(recording bool, elapsed string) {
 		t.mu.Unlock()
 		return
 	}
+	stateChanged := t.recording != recording
 	t.recording = recording
 	t.elapsed = elapsed
 	t.revision++
@@ -240,22 +241,45 @@ func (t *tray) setRecording(recording bool, elapsed string) {
 
 	icon := "audio-input-microphone-symbolic"
 	subtitle := "Click to show the window"
+	pixmaps := []iconPixmap{}
 	if recording {
 		icon = "media-record-symbolic"
 		subtitle = "Recording " + elapsed
+		pixmaps = recordingIconPixmaps
+	}
+
+	// The icon only changes when recording starts or stops. The elapsed
+	// subtitle changes every second, so keep that in the tooltip only.
+	if stateChanged && t.props != nil {
+		if err := t.props.Set(sniInterface, "IconName", dbus.MakeVariant(icon)); err != nil {
+			logf("tray: update IconName: %v", err)
+		}
+		if err := t.props.Set(sniInterface, "IconPixmap", dbus.MakeVariant(pixmaps)); err != nil {
+			logf("tray: update IconPixmap: %v", err)
+		}
 	}
 	if t.props != nil {
-		_ = t.props.Set(sniInterface, "IconName", dbus.MakeVariant(icon))
-		_ = t.props.Set(sniInterface, "ToolTip", dbus.MakeVariant(toolTip{
-			IconName: icon,
-			Title:    "Overheard",
-			Subtitle: subtitle,
-		}))
+		if err := t.props.Set(sniInterface, "ToolTip", dbus.MakeVariant(toolTip{
+			IconName:   icon,
+			IconPixmap: pixmaps,
+			Title:      "Overheard",
+			Subtitle:   subtitle,
+		})); err != nil {
+			logf("tray: update ToolTip: %v", err)
+		}
 	}
 	if t.conn != nil {
-		_ = t.conn.Emit(sniPath, sniInterface+".NewIcon", icon, []iconPixmap{})
-		_ = t.conn.Emit(sniPath, sniInterface+".NewToolTip")
-		_ = t.conn.Emit(menuPath, menuInterface+".LayoutUpdated", rev, int32(0))
+		if stateChanged {
+			if err := t.conn.Emit(sniPath, sniInterface+".NewIcon", icon, pixmaps); err != nil {
+				logf("tray: emit NewIcon: %v", err)
+			}
+		}
+		if err := t.conn.Emit(sniPath, sniInterface+".NewToolTip"); err != nil {
+			logf("tray: emit NewToolTip: %v", err)
+		}
+		if err := t.conn.Emit(menuPath, menuInterface+".LayoutUpdated", rev, int32(0)); err != nil {
+			logf("tray: emit LayoutUpdated: %v", err)
+		}
 	}
 }
 
