@@ -22,6 +22,20 @@ On NixOS, enable Flatpak and the Flathub remote in the system configuration,
 then install the bundle as a user. The declarative module in `nixfiles` already
 does this.
 
+### Building the bundle
+
+On NixOS the builder needs `appstreamcli` on the host:
+
+```sh
+nix-shell -p flatpak-builder appstream --run '
+  flatpak-builder --disable-rofiles-fuse --force-clean --default-branch=stable \
+    --repo=repo build-dir flatpak/io.github.metruzanca.Overheard.yml
+'
+flatpak build-bundle repo io.github.metruzanca.Overheard.flatpak io.github.metruzanca.Overheard stable
+```
+
+Pushing a `vX.Y.Z` tag builds the bundle in CI and attaches it to the release.
+
 ## Running from source
 
 ```sh
