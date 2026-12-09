@@ -29,31 +29,33 @@ func (d audioDevice) String() string {
 	return d.Name
 }
 
-var defaultKeyPattern = regexp.MustCompile(`key:'(default\.audio\.(?:source|sink))' value:'\{"name":"([^"]+)"\}'`)
+var defaultLinePattern = regexp.MustCompile(`(?m)^Default (Source|Sink):[ \t]*(.+?)[ \t]*$`)
 
-// resolveDefaults asks PipeWire which source and sink are the current
-// defaults, and turns the sink into its monitor source.
+// resolveDefaults asks the Pulse compatibility layer which source and sink
+// are the current defaults, and turns the sink into its monitor source.
+// It uses Pulse rather than PipeWire metadata because a Flatpak sandbox only
+// exposes the Pulse socket, and pactl works over both.
 func resolveDefaults(ctx context.Context) (mic, sink audioDevice, err error) {
-	out, err := exec.CommandContext(ctx, "pw-metadata", "-n", "default").Output()
+	out, err := exec.CommandContext(ctx, "pactl", "info").Output()
 	if err != nil {
-		return audioDevice{}, audioDevice{}, fmt.Errorf("read pipewire defaults: %w", err)
+		return audioDevice{}, audioDevice{}, fmt.Errorf("read pulseaudio defaults: %w", err)
 	}
 
 	micName, sinkName := parseDefaults(string(out))
 	if micName == "" || sinkName == "" {
-		return audioDevice{}, audioDevice{}, fmt.Errorf("pipewire did not report a default microphone and sink")
+		return audioDevice{}, audioDevice{}, fmt.Errorf("pulseaudio did not report a default microphone and sink")
 	}
 	return audioDevice{Name: micName}, audioDevice{Name: sinkName + ".monitor", Sink: true}, nil
 }
 
-// parseDefaults reads the two default metadata keys out of pw-metadata's
-// update lines.
+// parseDefaults reads the Default Source and Default Sink lines from
+// `pactl info`.
 func parseDefaults(out string) (mic, sink string) {
-	for _, m := range defaultKeyPattern.FindAllStringSubmatch(out, -1) {
+	for _, m := range defaultLinePattern.FindAllStringSubmatch(out, -1) {
 		switch m[1] {
-		case "default.audio.source":
+		case "Source":
 			mic = m[2]
-		case "default.audio.sink":
+		case "Sink":
 			sink = m[2]
 		}
 	}

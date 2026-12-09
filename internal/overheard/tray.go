@@ -2,7 +2,6 @@ package overheard
 
 import (
 	"fmt"
-	"os"
 	"sync"
 
 	"github.com/godbus/dbus/v5"
@@ -76,9 +75,19 @@ func startTray(onShow, onToggle, onQuit func()) (*tray, error) {
 		return nil, fmt.Errorf("connect to session bus: %w", err)
 	}
 
+	// Register the item under the connection's unique name instead of a
+	// well-known org.kde.StatusNotifierItem-<pid> name. Sandboxes such as
+	// Flatpak refuse ownership of arbitrary names, while watchers accept the
+	// unique name, and every sandbox can own its own.
+	names := conn.Names()
+	if len(names) == 0 {
+		conn.Close()
+		return nil, fmt.Errorf("session bus did not report a unique name")
+	}
+
 	t := &tray{
 		conn:     conn,
-		busName:  fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid()),
+		busName:  names[0],
 		onShow:   onShow,
 		onToggle: onToggle,
 		onQuit:   onQuit,
@@ -87,16 +96,6 @@ func startTray(onShow, onToggle, onQuit func()) (*tray, error) {
 	if err := t.export(); err != nil {
 		conn.Close()
 		return nil, err
-	}
-
-	reply, err := conn.RequestName(t.busName, dbus.NameFlagDoNotQueue)
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("request bus name: %w", err)
-	}
-	if reply != dbus.RequestNameReplyPrimaryOwner {
-		conn.Close()
-		return nil, fmt.Errorf("bus name %s already taken", t.busName)
 	}
 
 	watcher := conn.Object(watcherBus, watcherPath)

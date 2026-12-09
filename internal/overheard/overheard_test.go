@@ -143,14 +143,24 @@ func TestDefaultSessionsDirOverride(t *testing.T) {
 }
 
 func TestParseDefaults(t *testing.T) {
-	out := `Found "default" metadata 45
-update: id:0 key:'default.configured.audio.sink' value:'{"name":"bluez_output.x"}' type:'Spa:String:JSON'
-update: id:0 key:'default.audio.sink' value:'{"name":"sink.one"}' type:'Spa:String:JSON'
-update: id:0 key:'default.audio.source' value:'{"name":"mic.one"}' type:'Spa:String:JSON'
+	out := `Server String: /run/user/1000/pulse/native
+Library Protocol Version: 35
+Server Protocol Version: 35
+Default Sink: sink.one
+Default Source: mic.one
+Default Sample Specification: float32le 2ch 48000Hz
 `
 	mic, sink := parseDefaults(out)
 	if mic != "mic.one" || sink != "sink.one" {
 		t.Errorf("got mic=%q sink=%q", mic, sink)
+	}
+}
+
+func TestDefaultSessionsDirUsesMusicDir(t *testing.T) {
+	t.Setenv("OVERHEARD_SESSIONS_DIR", "")
+	t.Setenv("XDG_MUSIC_DIR", "/tmp/music")
+	if got, want := DefaultSessionsDir(), "/tmp/music/overheard/sessions"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

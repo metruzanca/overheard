@@ -299,7 +299,7 @@ func progressPrinter(last *string) progressFunc {
 	}
 }
 
-var pipelineTools = []string{"parec", "pactl", "pw-metadata", "ffmpeg", "sherpa-onnx-offline"}
+var pipelineTools = []string{"parec", "pactl", "ffmpeg", "sherpa-onnx-offline"}
 
 func checkPipelineTools() error {
 	for _, tool := range pipelineTools {
