@@ -4,7 +4,25 @@ A local meeting recorder for GNOME. It captures the default microphone and the m
 
 Nothing leaves the machine.
 
-## Running
+## Install
+
+Overheard is distributed as a Flatpak bundle on GitHub releases. Flathub is
+only needed for the GNOME runtime it depends on.
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./io.github.metruzanca.Overheard.flatpak
+flatpak run io.github.metruzanca.Overheard
+```
+
+To update, download the newer bundle and install it again. Recordings and the
+downloaded model are kept.
+
+On NixOS, enable Flatpak and the Flathub remote in the system configuration,
+then install the bundle as a user. The declarative module in `nixfiles` already
+does this.
+
+## Running from source
 
 ```sh
 nix-shell --run 'go run .'
@@ -26,7 +44,7 @@ In the Sessions page, select a session to read it and play it back. The same pan
 ## Output
 
 ```
-~/Music/overheard/sessions/20261209-104256/
+$XDG_MUSIC_DIR/overheard/sessions/20261209-104256/
   session.json      state, devices, part offsets
   mic.opus          your side, 48 kHz stereo
   system.opus       what the computer played
@@ -35,7 +53,9 @@ In the Sessions page, select a session to read it and play it back. The same pan
   transcript.md     dialogue only, labeled Me and Them
 ```
 
-Override the root with `-sessions-dir` or `OVERHEARD_SESSIONS_DIR`.
+The music folder defaults to `~/Music` and follows the XDG user directory when
+the desktop uses a localized name. Override the root with `-sessions-dir` or
+`OVERHEARD_SESSIONS_DIR`.
 
 ## Command line
 
@@ -49,7 +69,7 @@ go run . -models-dir DIR        # choose where the model lives
 ## How it works
 
 - Capture goes through the PulseAudio compatibility layer. The mic is `@DEFAULT_SOURCE@` and the system track is the default sink's `.monitor` source, both recorded with `parec`. PipeWire does not expose those monitor nodes to `pw-record`.
-- Both defaults are polled once a second. A change rotates a part and keeps the session going.
+- Both defaults are polled once a second through `pactl`. A change rotates a part and keeps the session going.
 - Parts are raw 48 kHz stereo PCM until Stop, then assembled with silence gaps into one timeline per track.
 - ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition.
 - sherpa-onnx decodes each track, tokens are grouped into segments at pauses and sentence boundaries, and both tracks are merged by timestamp.
@@ -60,5 +80,5 @@ go run . -models-dir DIR        # choose where the model lives
 - Use headphones. With speakers, the mic records the system audio too and words appear twice.
 - Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time.
 - The intermediate WAV has a 4 GB limit, roughly six hours per session.
-- Requires the PulseAudio compatibility service (`pipewire-pulse`), which is standard on NixOS GNOME.
-- The app expects its tools on `PATH`; run it from the project shell. A packaged wrapper is not done yet.
+- Requires the PulseAudio compatibility service (`pipewire-pulse`), which is standard on NixOS GNOME and inside the Flatpak.
+- The app expects its tools on `PATH`. The Flatpak supplies them, and the project shell does too.

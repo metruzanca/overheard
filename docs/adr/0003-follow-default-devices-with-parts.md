@@ -1,4 +1,4 @@
-# 0003. Follow PipeWire defaults by rotating parts
+# 0003. Follow audio defaults by rotating parts
 
 Date: 2026-12-09
 Status: Accepted
@@ -9,7 +9,9 @@ People switch headsets and speakers during meetings. A recording that pins a dev
 
 ## Decision
 
-Poll PipeWire's default source and sink once a second. When a default changes, close the current part and open a new part on the new device, recording its offset on the session timeline. Assemble the track at Stop by concatenating parts with silence padding.
+Poll the PulseAudio compatibility layer's default source and sink once a second with `pactl info`. When a default changes, close the current part and open a new part on the new device, recording its offset on the session timeline. Assemble the track at Stop by concatenating parts with silence padding.
+
+PulseAudio is used rather than `pw-metadata` because a Flatpak sandbox does not expose the PipeWire socket, while it does expose the Pulse socket. Both report the same defaults on a PipeWire desktop.
 
 ## Consequences
 
