@@ -6,61 +6,15 @@ Nothing leaves the machine.
 
 ## Install
 
-### With automatic updates
-
-The repository is published to GitHub Pages, so updates arrive through
-`flatpak update` and GNOME Software. Flathub is only needed for the GNOME
-runtime.
-
 ```sh
 flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
 flatpak remote-add --if-not-exists --user overheard https://metruzanca.github.io/overheard/io.github.metruzanca.Overheard.flatpakrepo
 flatpak install --user overheard io.github.metruzanca.Overheard
 ```
 
-On NixOS, declare the third-party remote in `services.flatpak.remotes`
-(nix-flatpak), then install the app imperatively:
+Updates arrive through `flatpak update` and GNOME Software. The speech model (about 500 MB) is downloaded on first Start and verified with a pinned SHA-256.
 
-```nix
-services.flatpak.remotes = [
-  {
-    name = "overheard";
-    location = "https://metruzanca.github.io/overheard/io.github.metruzanca.Overheard.flatpakrepo";
-  }
-];
-```
-
-### From a release bundle
-
-Each release also carries a single-file bundle. Installing it again upgrades
-the app, and recordings and the downloaded model are kept.
-
-```sh
-flatpak install --user ./io.github.metruzanca.Overheard.flatpak
-flatpak run io.github.metruzanca.Overheard
-```
-
-### Building the bundle
-
-On NixOS the builder needs `appstreamcli` on the host:
-
-```sh
-nix-shell -p flatpak-builder appstream --run '
-  flatpak-builder --disable-rofiles-fuse --force-clean --default-branch=stable \
-    --repo=repo build-dir flatpak/io.github.metruzanca.Overheard.yml
-'
-flatpak build-bundle repo io.github.metruzanca.Overheard.flatpak io.github.metruzanca.Overheard stable
-```
-
-Pushing a `vX.Y.Z` tag builds the bundle in CI and attaches it to the release.
-
-## Running from source
-
-```sh
-nix-shell --run 'go run .'
-```
-
-`shell.nix` provides GTK4, libadwaita, PipeWire tools, ffmpeg and sherpa-onnx. The speech model (about 500 MB) is downloaded into `~/.local/share/overheard/models` on first Start and verified with a pinned SHA-256.
+## Usage
 
 Start and stop from the window button, the tray item, or `Ctrl+R`. Closing the window hides it while the tray icon keeps the app alive. While recording, the tray icon switches from a microphone to a record dot (a red pixmap is provided as a fallback for themes without the symbolic icon). The menu item becomes Stop Recording and the elapsed time is shown in the menu.
 
@@ -92,10 +46,10 @@ the desktop uses a localized name. Override the root with `-sessions-dir` or
 ## Command line
 
 ```sh
-go run . -record 30s            # record and transcribe without a UI
-go run . -transcribe DIR        # re-run transcription for a session
-go run . -sessions-dir DIR      # choose where sessions live
-go run . -models-dir DIR        # choose where the model lives
+overheard -record 30s            # record and transcribe without a UI
+overheard -transcribe DIR        # re-run transcription for a session
+overheard -sessions-dir DIR      # choose where sessions live
+overheard -models-dir DIR        # choose where the model lives
 ```
 
 ## How it works
@@ -112,5 +66,4 @@ go run . -models-dir DIR        # choose where the model lives
 - Use headphones. With speakers, the mic records the system audio too and words appear twice.
 - Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time.
 - The intermediate WAV has a 4 GB limit, roughly six hours per session.
-- Requires the PulseAudio compatibility service (`pipewire-pulse`), which is standard on NixOS GNOME and inside the Flatpak.
-- The app expects its tools on `PATH`. The Flatpak supplies them, and the project shell does too.
+- Requires the PulseAudio compatibility service (`pipewire-pulse`).
