@@ -274,6 +274,26 @@ func partsFromManifest(s *session) []*part {
 	return out
 }
 
+// discard stops the current recording and removes its session folder without
+// transcribing anything.
+func (a *appState) discard() {
+	a.mu.Lock()
+	r, s := a.rec, a.sess
+	a.rec, a.sess = nil, nil
+	a.mu.Unlock()
+
+	if r != nil {
+		r.stop(context.Background())
+	}
+	if s != nil {
+		if err := os.RemoveAll(s.Dir); err != nil {
+			logf("discard %s: %v", s.Dir, err)
+			return
+		}
+		logf("discarded session %s", s.Dir)
+	}
+}
+
 // shutdown saves whatever has been recorded so far and stops background work.
 func (a *appState) shutdown() {
 	a.mu.Lock()

@@ -71,6 +71,7 @@ func runGUI(a *appState) {
 
 	gapp := adw.NewApplication(appID, gio.GApplicationDefaultFlagsValue)
 
+	var t *tray
 	var u *ui
 	ensureUI := func() *ui {
 		if u == nil {
@@ -86,11 +87,26 @@ func runGUI(a *appState) {
 			default:
 				u.setIdle()
 			}
+
+			var onClose func(gtk.Window) bool
+			onClose = func(gtk.Window) bool {
+				// With a tray, closing the window only hides it. Without
+				// one, closing is a quit and deserves the same warning.
+				if t != nil {
+					return false
+				}
+				if rec, _, _ := a.state(); rec != nil {
+					requestQuit(a, gapp, u)
+					return true
+				}
+				return false
+			}
+			u.win.ConnectCloseRequest(&onClose)
+			u.keep = append(u.keep, &onClose)
 		}
 		return u
 	}
 
-	var t *tray
 	onActivate := func(gio.Application) {
 		w := ensureUI()
 		if t != nil {
@@ -110,8 +126,7 @@ func runGUI(a *appState) {
 	})
 	addAction(gapp, "about", func() { showAbout(gapp) })
 	addAction(gapp, "quit", func() {
-		a.shutdown()
-		gapp.Quit()
+		requestQuit(a, gapp, ensureUI())
 	})
 
 	gapp.SetAccelsForAction("app.toggle-recording", []string{"<Control>r"})
@@ -121,13 +136,31 @@ func runGUI(a *appState) {
 	t, err = startTray(
 		func() { idle(func() { ensureUI().present() }) },
 		func() { go a.toggle() },
-		func() { idle(func() { a.shutdown(); gapp.Quit() }) },
+		func() { idle(func() { requestQuit(a, gapp, ensureUI()) }) },
 	)
 	if err != nil {
 		log.Printf("tray icon unavailable: %v", err)
 	} else {
 		gapp.Hold()
 	}
+
+	// Keep the tray icon, label and elapsed time in sync without needing a
+	// window to be open.
+	trayTick := glib.SourceFunc(func(uintptr) bool {
+		if t != nil {
+			if rec, _, _ := a.state(); rec != nil {
+				t.setRecording(true, formatClock(rec.elapsedMs()))
+			} else {
+				t.setRecording(false, "")
+			}
+		}
+		return true
+	})
+	idleKeepMu.Lock()
+	idleKeep = append(idleKeep, &trayTick)
+	idleKeepMu.Unlock()
+	// Add the timeout once the main loop runs.
+	idle(func() { glib.TimeoutAdd(1000, &trayTick, 0) })
 
 	// Our own flags are not GApplication options.
 	code := gapp.Run(1, os.Args[:1])
@@ -138,6 +171,46 @@ func runGUI(a *appState) {
 	if code != 0 {
 		os.Exit(int(code))
 	}
+}
+
+// requestQuit stops a live recording before quitting. The user chooses
+// between saving the audio for later transcription and discarding it.
+func requestQuit(a *appState, gapp *adw.Application, u *ui) {
+	rec, _, _ := a.state()
+	if rec == nil {
+		a.shutdown()
+		gapp.Quit()
+		return
+	}
+
+	dialog := adw.NewMessageDialog(&u.win.Window,
+		"Recording in progress",
+		"Closing Overheard will stop the recording. Save it to transcribe it later, or discard it.")
+	dialog.AddResponse("cancel", "Cancel")
+	dialog.AddResponse("save", "Save and Close")
+	dialog.AddResponse("discard", "Discard Recording")
+	dialog.SetResponseAppearance("save", adw.ResponseSuggestedValue)
+	dialog.SetResponseAppearance("discard", adw.ResponseDestructiveValue)
+	dialog.SetDefaultResponse("save")
+	dialog.SetCloseResponse("cancel")
+	dialog.SetModal(true)
+	dialog.SetTransientFor(&u.win.Window)
+
+	var onResponse func(adw.MessageDialog, string)
+	onResponse = func(_ adw.MessageDialog, id string) {
+		dialog.Close()
+		switch id {
+		case "save":
+			a.shutdown()
+			gapp.Quit()
+		case "discard":
+			a.discard()
+			gapp.Quit()
+		}
+	}
+	dialog.ConnectResponse(&onResponse)
+	u.keep = append(u.keep, &onResponse, dialog)
+	dialog.Present()
 }
 
 // addAction registers a parameterless application action and wires its activate

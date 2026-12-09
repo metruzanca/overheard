@@ -60,19 +60,6 @@ func readTranscript(path string) (transcriptFile, error) {
 
 func renderMarkdown(t transcriptFile) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Overheard, %s\n\n", t.StartedAt.Format("2006-01-02 15:04"))
-	fmt.Fprintf(&b, "%s, %s\n\n", formatDuration(t.DurationMs), modelName)
-	for _, tr := range t.Tracks {
-		if len(tr.Devices) == 0 {
-			continue
-		}
-		devices := make([]string, len(tr.Devices))
-		for i, d := range tr.Devices {
-			devices[i] = prettyDeviceName(d)
-		}
-		fmt.Fprintf(&b, "- **%s**: %s\n", tr.Speaker, strings.Join(devices, ", then "))
-	}
-	b.WriteString("\n")
 	for _, seg := range t.Segments {
 		fmt.Fprintf(&b, "**%s** %s\n\n%s\n\n", seg.Speaker, formatClock(seg.StartMs), seg.Text)
 	}
@@ -136,21 +123,10 @@ func devicesFor(parts []partMeta) []string {
 }
 
 // renderTranscriptMarkup turns the transcript into Pango markup for the
-// session viewer. The markdown file stays the portable artifact.
+// session viewer. Only the conversation is shown; devices and model stay in
+// the JSON.
 func renderTranscriptMarkup(t transcriptFile) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "<span alpha=\"60%%\">%s, %s</span>\n\n", formatDuration(t.DurationMs), html.EscapeString(modelName))
-	for _, tr := range t.Tracks {
-		if len(tr.Devices) == 0 {
-			continue
-		}
-		devices := make([]string, len(tr.Devices))
-		for i, d := range tr.Devices {
-			devices[i] = prettyDeviceName(d)
-		}
-		fmt.Fprintf(&b, "<span alpha=\"60%%\">%s: %s</span>\n", html.EscapeString(tr.Speaker), html.EscapeString(strings.Join(devices, ", then ")))
-	}
-	b.WriteString("\n")
 	if len(t.Segments) == 0 {
 		b.WriteString("<span alpha=\"60%\">No speech was recognized.</span>\n")
 		return b.String()

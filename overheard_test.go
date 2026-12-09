@@ -118,8 +118,8 @@ func TestRenderTranscriptMarkupEscapes(t *testing.T) {
 	if !strings.Contains(got, "a &lt; b &amp; c") {
 		t.Errorf("segment text not escaped: %s", got)
 	}
-	if !strings.Contains(got, "mic &lt;one&gt;") {
-		t.Errorf("device name not escaped: %s", got)
+	if strings.Contains(got, "model") || strings.Contains(got, "parakeet") {
+		t.Errorf("metadata leaked into transcript: %s", got)
 	}
 	if !strings.Contains(got, "<b>Me</b>") {
 		t.Errorf("speaker not bold: %s", got)
@@ -179,5 +179,22 @@ func TestPrettyDeviceName(t *testing.T) {
 		if got := prettyDeviceName(in); got != want {
 			t.Errorf("prettyDeviceName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRenderMarkdownHasNoMetadata(t *testing.T) {
+	tf := transcriptFile{
+		StartedAt:  time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC),
+		DurationMs: 18_000,
+		Tracks: []trackInfo{
+			{Speaker: "Me", Devices: []string{"mic-device"}},
+			{Speaker: "Them", Devices: []string{"sink.monitor"}},
+		},
+		Segments: []segment{{Speaker: "Them", StartMs: 3000, Text: "hello"}},
+	}
+	got := renderMarkdown(tf)
+	want := "**Them** 0:03\n\nhello\n\n"
+	if got != want {
+		t.Errorf("renderMarkdown = %q, want %q", got, want)
 	}
 }

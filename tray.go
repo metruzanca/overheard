@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"sync"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/prop"
@@ -26,6 +27,12 @@ type tray struct {
 	onShow   func()
 	onToggle func()
 	onQuit   func()
+
+	mu        sync.Mutex
+	recording bool
+	elapsed   string
+	props     *prop.Properties
+	revision  uint32
 }
 
 type sniItem struct{ tray *tray }
@@ -117,7 +124,7 @@ func (t *tray) export() error {
 			"Title":               {Value: "Overheard"},
 			"Status":              {Value: "Active"},
 			"WindowId":            {Value: int32(0)},
-			"IconName":            {Value: icon},
+			"IconName":            {Value: icon, Writable: true},
 			"IconPixmap":          {Value: []iconPixmap{}},
 			"OverlayIconName":     {Value: ""},
 			"OverlayIconPixmap":   {Value: []iconPixmap{}},
@@ -128,14 +135,17 @@ func (t *tray) export() error {
 				IconName: icon,
 				Title:    "Overheard",
 				Subtitle: "Click to show the window",
-			}},
+			}, Writable: true},
 			"ItemIsMenu": {Value: false},
 			"Menu":       {Value: menuPath},
 		},
 	}
-	if _, err := prop.Export(t.conn, sniPath, itemProps); err != nil {
+	props, err := prop.Export(t.conn, sniPath, itemProps)
+	if err != nil {
 		return fmt.Errorf("export item properties: %w", err)
 	}
+	t.props = props
+	t.revision = 1
 
 	menuProps := prop.Map{
 		menuInterface: {
@@ -178,7 +188,10 @@ func (x *sniItem) ProvideXdgActivationToken(_ string) *dbus.Error { return nil }
 // DBusMenu methods.
 
 func (x *dbusMenu) GetLayout(parentID int32, _ int32, _ []string) (uint32, menuLayout, *dbus.Error) {
-	return 1, x.tray.layout(parentID), nil
+	x.tray.mu.Lock()
+	rev := x.tray.revision
+	x.tray.mu.Unlock()
+	return rev, x.tray.layout(parentID), nil
 }
 
 func (x *dbusMenu) GetGroupProperties(ids []int32, _ []string) ([]groupProperties, *dbus.Error) {
@@ -212,6 +225,46 @@ func (x *dbusMenu) AboutToShowGroup(_ []int32) ([]int32, []int32, *dbus.Error) {
 	return []int32{}, []int32{}, nil
 }
 
+// setRecording updates the icon, tooltip and menu to match the recorder.
+func (t *tray) setRecording(recording bool, elapsed string) {
+	t.mu.Lock()
+	if t.recording == recording && t.elapsed == elapsed {
+		t.mu.Unlock()
+		return
+	}
+	t.recording = recording
+	t.elapsed = elapsed
+	t.revision++
+	rev := t.revision
+	t.mu.Unlock()
+
+	icon := "audio-input-microphone-symbolic"
+	subtitle := "Click to show the window"
+	if recording {
+		icon = "media-record-symbolic"
+		subtitle = "Recording " + elapsed
+	}
+	if t.props != nil {
+		_ = t.props.Set(sniInterface, "IconName", dbus.MakeVariant(icon))
+		_ = t.props.Set(sniInterface, "ToolTip", dbus.MakeVariant(toolTip{
+			IconName: icon,
+			Title:    "Overheard",
+			Subtitle: subtitle,
+		}))
+	}
+	if t.conn != nil {
+		_ = t.conn.Emit(sniPath, sniInterface+".NewIcon", icon, []iconPixmap{})
+		_ = t.conn.Emit(sniPath, sniInterface+".NewToolTip")
+		_ = t.conn.Emit(menuPath, menuInterface+".LayoutUpdated", rev, int32(0))
+	}
+}
+
+func (t *tray) isRecording() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.recording
+}
+
 func (t *tray) clicked(id int32) {
 	switch id {
 	case 1:
@@ -231,6 +284,22 @@ func (t *tray) layout(id int32) menuLayout {
 			"visible": dbus.MakeVariant(true),
 		}}
 	}
+	disabled := func(id int32, label string, visible bool) menuLayout {
+		return menuLayout{ID: id, Properties: map[string]dbus.Variant{
+			"label":   dbus.MakeVariant(label),
+			"enabled": dbus.MakeVariant(false),
+			"visible": dbus.MakeVariant(visible),
+		}}
+	}
+
+	t.mu.Lock()
+	recording := t.recording
+	elapsed := t.elapsed
+	t.mu.Unlock()
+	toggleLabel := "Start Recording"
+	if recording {
+		toggleLabel = "Stop Recording"
+	}
 
 	switch id {
 	case 0:
@@ -241,7 +310,8 @@ func (t *tray) layout(id int32) menuLayout {
 			},
 			Children: []dbus.Variant{
 				dbus.MakeVariant(item(1, "Show Overheard")),
-				dbus.MakeVariant(item(4, "Start/Stop Recording")),
+				dbus.MakeVariant(item(4, toggleLabel)),
+				dbus.MakeVariant(disabled(5, "Recording "+elapsed, recording)),
 				dbus.MakeVariant(menuLayout{ID: 2, Properties: map[string]dbus.Variant{
 					"type":    dbus.MakeVariant("separator"),
 					"visible": dbus.MakeVariant(true),
@@ -254,7 +324,9 @@ func (t *tray) layout(id int32) menuLayout {
 	case 3:
 		return item(3, "Quit")
 	case 4:
-		return item(4, "Start/Stop Recording")
+		return item(4, toggleLabel)
+	case 5:
+		return disabled(5, "Recording "+elapsed, recording)
 	default:
 		return menuLayout{ID: id, Properties: map[string]dbus.Variant{}}
 	}
