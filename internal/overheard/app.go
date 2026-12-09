@@ -1,4 +1,4 @@
-package main
+package overheard
 
 import (
 	"context"
@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 )
 
-// appState owns everything that outlives a single window: the model, the
+// App owns everything that outlives a single window: the model, the
 // current recording and the session lifecycle.
-type appState struct {
+type App struct {
 	sessionsDir string
 	modelsDir   string
 
@@ -28,23 +28,23 @@ type appState struct {
 	ui atomic.Pointer[ui]
 }
 
-func newAppState(sessionsDir, modelsDir string) *appState {
+func New(sessionsDir, modelsDir string) *App {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &appState{sessionsDir: sessionsDir, modelsDir: modelsDir, ctx: ctx, cancel: cancel}
+	return &App{sessionsDir: sessionsDir, modelsDir: modelsDir, ctx: ctx, cancel: cancel}
 }
 
-func (a *appState) attachUI(u *ui) { a.ui.Store(u) }
+func (a *App) attachUI(u *ui) { a.ui.Store(u) }
 
-func (a *appState) getUI() *ui { return a.ui.Load() }
+func (a *App) getUI() *ui { return a.ui.Load() }
 
 // state is a consistent snapshot for a freshly opened window.
-func (a *appState) state() (*recorder, *session, bool) {
+func (a *App) state() (*recorder, *session, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.rec, a.sess, a.busy
 }
 
-func (a *appState) start() {
+func (a *App) start() {
 	ui := a.getUI()
 	a.mu.Lock()
 	if a.rec != nil || a.busy {
@@ -103,7 +103,7 @@ func (a *appState) start() {
 	logf("recording session %s to %s", s.Manifest.ID, s.Dir)
 }
 
-func (a *appState) finishStart(err error) {
+func (a *App) finishStart(err error) {
 	ui := a.getUI()
 	a.mu.Lock()
 	a.busy = false
@@ -117,7 +117,7 @@ func (a *appState) finishStart(err error) {
 	logf("could not start recording: %v", err)
 }
 
-func (a *appState) stop() {
+func (a *App) stop() {
 	ui := a.getUI()
 	a.mu.Lock()
 	r, s, m := a.rec, a.sess, a.model
@@ -161,7 +161,7 @@ func (a *appState) stop() {
 	}()
 }
 
-func (a *appState) toggle() {
+func (a *App) toggle() {
 	a.mu.Lock()
 	recording := a.rec != nil
 	a.mu.Unlock()
@@ -172,7 +172,7 @@ func (a *appState) toggle() {
 	}
 }
 
-func (a *appState) progress(frac float64, msg string) {
+func (a *App) progress(frac float64, msg string) {
 	if ui := a.getUI(); ui != nil {
 		ui.setProgress(frac, msg)
 	}
@@ -180,7 +180,7 @@ func (a *appState) progress(frac float64, msg string) {
 
 // retry re-runs the pipeline for an unfinished session. It handles both
 // "audio was never finalized" and "audio is fine but transcription failed".
-func (a *appState) retry(dir string) {
+func (a *App) retry(dir string) {
 	a.mu.Lock()
 	if a.busy || a.rec != nil {
 		a.mu.Unlock()
@@ -221,18 +221,18 @@ func (a *appState) retry(dir string) {
 
 }
 
-func (a *appState) finishRetry(err error) {
+func (a *App) finishRetry(err error) {
 	if ui := a.getUI(); ui != nil {
 		ui.showError(err.Error())
 	}
 	logf("retry failed: %v", err)
 }
 
-func (a *appState) recover(s *session, m modelSet) error {
+func (a *App) recover(s *session, m modelSet) error {
 	return a.recoverSession(a.ctx, s, m, a.progress)
 }
 
-func (a *appState) recoverSession(ctx context.Context, s *session, m modelSet, progress progressFunc) error {
+func (a *App) recoverSession(ctx context.Context, s *session, m modelSet, progress progressFunc) error {
 	needAudio := !fileExists(trackPath(s.Dir, originMic)) && !fileExists(trackPath(s.Dir, originSystem))
 	if needAudio {
 		parts := partsFromManifest(s)
@@ -276,13 +276,13 @@ func partsFromManifest(s *session) []*part {
 
 // canDelete reports whether a session may be removed right now. A live
 // recording or a running pipeline owns its files.
-func (a *appState) canDelete(dir string) (bool, string) {
+func (a *App) canDelete(dir string) (bool, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.canDeleteLocked(dir)
 }
 
-func (a *appState) canDeleteLocked(dir string) (bool, string) {
+func (a *App) canDeleteLocked(dir string) (bool, string) {
 	if a.busy {
 		return false, "wait for the current session to finish"
 	}
@@ -294,7 +294,7 @@ func (a *appState) canDeleteLocked(dir string) (bool, string) {
 
 // deleteSession removes a finished session's audio and transcript. The path
 // must be a direct child of the sessions root.
-func (a *appState) deleteSession(dir string) error {
+func (a *App) deleteSession(dir string) error {
 	root := filepath.Clean(a.sessionsDir)
 	dir = filepath.Clean(dir)
 	rel, err := filepath.Rel(root, dir)
@@ -316,7 +316,7 @@ func (a *appState) deleteSession(dir string) error {
 
 // discard stops the current recording and removes its session folder without
 // transcribing anything.
-func (a *appState) discard() {
+func (a *App) discard() {
 	a.mu.Lock()
 	r, s := a.rec, a.sess
 	a.rec, a.sess = nil, nil
@@ -335,7 +335,7 @@ func (a *appState) discard() {
 }
 
 // shutdown saves whatever has been recorded so far and stops background work.
-func (a *appState) shutdown() {
+func (a *App) shutdown() {
 	a.mu.Lock()
 	r, s := a.rec, a.sess
 	busy := a.busy

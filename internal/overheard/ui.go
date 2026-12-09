@@ -1,4 +1,4 @@
-package main
+package overheard
 
 import (
 	"os"
@@ -12,7 +12,7 @@ import (
 )
 
 type ui struct {
-	app *appState
+	app *App
 	win *adw.ApplicationWindow
 
 	icon         *gtk.Image
@@ -47,7 +47,7 @@ type ui struct {
 	hasError   bool
 }
 
-func buildUI(app *appState, gapp *adw.Application) *ui {
+func buildUI(app *App, gapp *adw.Application) *ui {
 	u := &ui{app: app}
 
 	win := adw.NewApplicationWindow(&gapp.Application)

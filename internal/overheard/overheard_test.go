@@ -1,4 +1,4 @@
-package main
+package overheard
 
 import (
 	"bytes"
@@ -137,7 +137,7 @@ func TestFormatClock(t *testing.T) {
 
 func TestDefaultSessionsDirOverride(t *testing.T) {
 	t.Setenv("OVERHEARD_SESSIONS_DIR", "/tmp/custom")
-	if got := defaultSessionsDir(); got != "/tmp/custom" {
+	if got := DefaultSessionsDir(); got != "/tmp/custom" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -201,7 +201,7 @@ func TestRenderMarkdownHasNoMetadata(t *testing.T) {
 
 func TestDeleteSession(t *testing.T) {
 	root := t.TempDir()
-	a := newAppState(root, t.TempDir())
+	a := New(root, t.TempDir())
 
 	s, err := createSession(root)
 	if err != nil {

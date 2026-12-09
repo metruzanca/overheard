@@ -18,6 +18,11 @@ Quitting during a recording opens a confirmation with three choices: cancel, sav
 
 In the Sessions page, select a session to read it and play it back. The same pane can open its folder, retry an unfinished transcription, or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted.
 
+## Layout
+
+- `main.go` parses flags and nothing else.
+- `internal/overheard` holds capture, sessions, recognition, transcript, UI and tray.
+
 ## Output
 
 ```

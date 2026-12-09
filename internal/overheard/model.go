@@ -1,4 +1,4 @@
-package main
+package overheard
 
 import (
 	"archive/tar"
