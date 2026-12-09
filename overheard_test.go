@@ -168,3 +168,16 @@ func TestPunctuationStaysWithPreviousSentence(t *testing.T) {
 		t.Errorf("second segment = %q", segs[1].Text)
 	}
 }
+
+func TestPrettyDeviceName(t *testing.T) {
+	cases := map[string]string{
+		"alsa_input.usb-Generic_Razer_Seiren_V3_Chroma_000000000000000-00.analog-stereo": "Generic Razer Seiren V3 Chroma",
+		"alsa_output.usb-SteelSeries_Arctis_Nova_Pro_Wireless-00.analog-stereo.monitor":  "SteelSeries Arctis Nova Pro Wireless",
+		"alsa_output.pci-0000_09_00.4.iec958-stereo":                                     "pci-0000 09 00.4",
+	}
+	for in, want := range cases {
+		if got := prettyDeviceName(in); got != want {
+			t.Errorf("prettyDeviceName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

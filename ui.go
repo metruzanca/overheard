@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/glib"
@@ -515,19 +514,6 @@ func (u *ui) showDetail(s sessionSummary) {
 	} else {
 		u.buffer.SetText("No transcript yet.", -1)
 	}
-}
-
-func prettyDeviceName(name string) string {
-	n := name
-	for _, prefix := range []string{"alsa_input.", "alsa_output."} {
-		n = strings.TrimPrefix(n, prefix)
-	}
-	for _, suffix := range []string{".monitor", ".analog-stereo", ".mono-fallback", ".iec958-stereo", ".hdmi-stereo"} {
-		n = strings.TrimSuffix(n, suffix)
-	}
-	n = strings.ReplaceAll(n, "_", " ")
-	n = strings.ReplaceAll(n, "usb-", "")
-	return n
 }
 
 func (u *ui) present() {

@@ -135,6 +135,9 @@ func newRecorder(s *session) *recorder {
 }
 
 func (r *recorder) start(ctx context.Context) error {
+	if out, err := exec.CommandContext(ctx, "pactl", "info").CombinedOutput(); err != nil {
+		return fmt.Errorf("PulseAudio is not reachable: %w: %s", err, strings.TrimSpace(string(out)))
+	}
 	mic, sink, err := resolveDefaults(ctx)
 	if err != nil {
 		return err

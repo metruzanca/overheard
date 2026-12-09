@@ -6,6 +6,7 @@ import (
 	"html"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -65,13 +66,38 @@ func renderMarkdown(t transcriptFile) string {
 		if len(tr.Devices) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "- **%s**: %s\n", tr.Speaker, strings.Join(tr.Devices, ", then "))
+		devices := make([]string, len(tr.Devices))
+		for i, d := range tr.Devices {
+			devices[i] = prettyDeviceName(d)
+		}
+		fmt.Fprintf(&b, "- **%s**: %s\n", tr.Speaker, strings.Join(devices, ", then "))
 	}
 	b.WriteString("\n")
 	for _, seg := range t.Segments {
 		fmt.Fprintf(&b, "**%s** %s\n\n%s\n\n", seg.Speaker, formatClock(seg.StartMs), seg.Text)
 	}
 	return b.String()
+}
+
+var (
+	serialNumber = regexp.MustCompile(`\s*\d{6,}(-\d+)?`)
+	cardSuffix   = regexp.MustCompile(`-\d{2}$`)
+)
+
+// prettyDeviceName turns ALSA's node names into something a person can read.
+func prettyDeviceName(name string) string {
+	n := name
+	for _, prefix := range []string{"alsa_input.", "alsa_output."} {
+		n = strings.TrimPrefix(n, prefix)
+	}
+	for _, suffix := range []string{".monitor", ".analog-stereo", ".mono-fallback", ".iec958-stereo", ".hdmi-stereo"} {
+		n = strings.TrimSuffix(n, suffix)
+	}
+	n = strings.ReplaceAll(n, "_", " ")
+	n = strings.ReplaceAll(n, "usb-", "")
+	n = serialNumber.ReplaceAllString(n, "")
+	n = cardSuffix.ReplaceAllString(n, "")
+	return strings.TrimSpace(n)
 }
 
 func formatClock(ms int64) string {
@@ -113,13 +139,16 @@ func devicesFor(parts []partMeta) []string {
 // session viewer. The markdown file stays the portable artifact.
 func renderTranscriptMarkup(t transcriptFile) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "<span size=\"x-large\" weight=\"bold\">%s</span>\n", html.EscapeString(t.StartedAt.Format("2006-01-02 15:04")))
 	fmt.Fprintf(&b, "<span alpha=\"60%%\">%s, %s</span>\n\n", formatDuration(t.DurationMs), html.EscapeString(modelName))
 	for _, tr := range t.Tracks {
 		if len(tr.Devices) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "<span alpha=\"60%%\">%s: %s</span>\n", html.EscapeString(tr.Speaker), html.EscapeString(strings.Join(tr.Devices, ", then ")))
+		devices := make([]string, len(tr.Devices))
+		for i, d := range tr.Devices {
+			devices[i] = prettyDeviceName(d)
+		}
+		fmt.Fprintf(&b, "<span alpha=\"60%%\">%s: %s</span>\n", html.EscapeString(tr.Speaker), html.EscapeString(strings.Join(devices, ", then ")))
 	}
 	b.WriteString("\n")
 	if len(t.Segments) == 0 {
