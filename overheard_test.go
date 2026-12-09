@@ -1,0 +1,155 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSegmentsFromTokensSplitsOnPauses(t *testing.T) {
+	tokens := []string{" Hello", ",", " world", ".", " Next", " sentence", "."}
+	times := []float64{0.0, 0.2, 0.4, 0.6, 1.8, 2.0, 2.2}
+
+	segs := segmentsFromTokens(tokens, times)
+	if len(segs) != 2 {
+		t.Fatalf("got %d segments, want 2: %+v", len(segs), segs)
+	}
+	if segs[0].Text != "Hello, world." {
+		t.Errorf("first segment %q", segs[0].Text)
+	}
+	if segs[1].Text != "Next sentence." {
+		t.Errorf("second segment %q", segs[1].Text)
+	}
+	if segs[0].StartMs != 0 || segs[1].StartMs != 1800 {
+		t.Errorf("unexpected starts: %d, %d", segs[0].StartMs, segs[1].StartMs)
+	}
+}
+
+func TestSegmentsFromTokensKeepsSubwords(t *testing.T) {
+	tokens := []string{" We", "ll", ",", " I", " don", "'", "t", " know", "."}
+	times := []float64{0, 0.1, 0.2, 0.3, 0.4, 0.45, 0.5, 0.6, 0.7}
+	segs := segmentsFromTokens(tokens, times)
+	if len(segs) != 1 {
+		t.Fatalf("got %d segments, want 1", len(segs))
+	}
+	if segs[0].Text != "Well, I don't know." {
+		t.Errorf("got %q", segs[0].Text)
+	}
+}
+
+func TestMergeSegmentsLabelsAndOrder(t *testing.T) {
+	got := mergeSegments(map[string][]segment{
+		originSystem: {{StartMs: 2000, EndMs: 3000, Text: "them"}},
+		originMic:    {{StartMs: 1000, EndMs: 1500, Text: "me"}},
+	})
+	if len(got) != 2 {
+		t.Fatalf("got %d segments", len(got))
+	}
+	if got[0].Speaker != "Me" || got[0].Text != "me" {
+		t.Errorf("first = %+v", got[0])
+	}
+	if got[1].Speaker != "Them" || got[1].Text != "them" {
+		t.Errorf("second = %+v", got[1])
+	}
+}
+
+func TestWriteTimelinePadsGaps(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.pcm")
+	b := filepath.Join(dir, "b.pcm")
+	if err := os.WriteFile(a, bytes.Repeat([]byte{1}, bytesPerMs*100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, bytes.Repeat([]byte{2}, bytesPerMs*100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.wav")
+	parts := []*part{
+		{File: b, StartMs: 300},
+		{File: a, StartMs: 0},
+	}
+	duration, err := writeTimeline(parts, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duration != 400 {
+		t.Errorf("duration = %d ms, want 400", duration)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 44+400*bytesPerMs {
+		t.Fatalf("file size = %d, want %d", len(data), 44+400*bytesPerMs)
+	}
+	if got := binary.LittleEndian.Uint32(data[24:28]); got != sampleRate {
+		t.Errorf("sample rate = %d", got)
+	}
+	if got := binary.LittleEndian.Uint32(data[40:44]); got != uint32(400*bytesPerMs) {
+		t.Errorf("data size = %d", got)
+	}
+	// 100 ms of audio, 200 ms of silence, 100 ms of audio.
+	if data[44] != 1 {
+		t.Errorf("first sample = %d, want 1", data[44])
+	}
+	if data[44+150*bytesPerMs] != 0 {
+		t.Errorf("gap is not silent")
+	}
+	if data[44+350*bytesPerMs] != 2 {
+		t.Errorf("last part missing")
+	}
+}
+
+func TestRenderTranscriptMarkupEscapes(t *testing.T) {
+	tf := transcriptFile{
+		StartedAt:  time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC),
+		DurationMs: 10_000,
+		Tracks: []trackInfo{
+			{Speaker: "Me", Devices: []string{"mic <one>"}},
+			{Speaker: "Them", Devices: []string{"speaker"}},
+		},
+		Segments: []segment{{Speaker: "Me", StartMs: 2000, Text: "a < b & c"}},
+	}
+	got := renderTranscriptMarkup(tf)
+	if !strings.Contains(got, "a &lt; b &amp; c") {
+		t.Errorf("segment text not escaped: %s", got)
+	}
+	if !strings.Contains(got, "mic &lt;one&gt;") {
+		t.Errorf("device name not escaped: %s", got)
+	}
+	if !strings.Contains(got, "<b>Me</b>") {
+		t.Errorf("speaker not bold: %s", got)
+	}
+}
+
+func TestFormatClock(t *testing.T) {
+	cases := map[int64]string{0: "0:00", 61_000: "1:01", 3_600_000: "1:00:00", 3_661_000: "1:01:01"}
+	for ms, want := range cases {
+		if got := formatClock(ms); got != want {
+			t.Errorf("formatClock(%d) = %q, want %q", ms, got, want)
+		}
+	}
+}
+
+func TestDefaultSessionsDirOverride(t *testing.T) {
+	t.Setenv("OVERHEARD_SESSIONS_DIR", "/tmp/custom")
+	if got := defaultSessionsDir(); got != "/tmp/custom" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestParseDefaults(t *testing.T) {
+	out := `Found "default" metadata 45
+update: id:0 key:'default.configured.audio.sink' value:'{"name":"bluez_output.x"}' type:'Spa:String:JSON'
+update: id:0 key:'default.audio.sink' value:'{"name":"sink.one"}' type:'Spa:String:JSON'
+update: id:0 key:'default.audio.source' value:'{"name":"mic.one"}' type:'Spa:String:JSON'
+`
+	mic, sink := parseDefaults(out)
+	if mic != "mic.one" || sink != "sink.one" {
+		t.Errorf("got mic=%q sink=%q", mic, sink)
+	}
+}
