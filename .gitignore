@@ -1,4 +1,6 @@
 /overheard
 /result
 *.test
+*.flatpak
+.flatpak-builder/
 .direnv/

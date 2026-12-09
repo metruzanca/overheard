@@ -1,0 +1,66 @@
+id: io.github.metruzanca.Overheard
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: overheard
+
+finish-args:
+  - --share=network
+  - --socket=pulseaudio
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --filesystem=xdg-music:create
+  - --talk-name=org.kde.StatusNotifierWatcher
+
+modules:
+  - name: sherpa-onnx
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 bin/sherpa-onnx-offline /app/bin/sherpa-onnx-offline
+      - mkdir -p /app/lib
+      - cp -a lib/. /app/lib/
+    sources:
+      - type: archive
+        url: https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-x64-shared-no-tts.tar.bz2
+        sha256: d0f96c8b65c6cd0974fada22737e337de81bc8cd2abbec2e39caf358b1eec5fc
+        only-arches:
+          - x86_64
+
+  - name: overheard
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+      env:
+        GOROOT: /run/build/overheard/go
+        GOTOOLCHAIN: local
+        CGO_ENABLED: '0'
+        GOPATH: /tmp/go
+        GOCACHE: /tmp/go-cache
+    build-commands:
+      - tar -xf go1.27.3.linux-*.tar.gz
+      - /run/build/overheard/go/bin/go build -trimpath -ldflags="-s -w" -o /app/bin/overheard .
+      - install -Dm644 data/io.github.metruzanca.Overheard.desktop /app/share/applications/io.github.metruzanca.Overheard.desktop
+      - install -Dm644 data/io.github.metruzanca.Overheard.metainfo.xml /app/share/metainfo/io.github.metruzanca.Overheard.metainfo.xml
+      - install -Dm644 data/icons/io.github.metruzanca.Overheard.svg /app/share/icons/hicolor/scalable/apps/io.github.metruzanca.Overheard.svg
+    sources:
+      - type: file
+        url: https://go.dev/dl/go1.27.3.linux-amd64.tar.gz
+        sha256: 65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+        only-arches:
+          - x86_64
+      - type: file
+        url: https://go.dev/dl/go1.27.3.linux-arm64.tar.gz
+        sha256: a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
+        only-arches:
+          - aarch64
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - .direnv
+          - overheard
+          - result
+          - flatpak

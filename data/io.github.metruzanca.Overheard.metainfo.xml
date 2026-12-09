@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.metruzanca.Overheard</id>
+  <name>Overheard</name>
+  <summary>Record meetings and transcribe them locally</summary>
+
+  <description>
+    <p>
+      Overheard records the default microphone and the monitor of the default
+      audio output as two separate tracks. It archives them as Opus and
+      transcribes both locally with NVIDIA Parakeet through sherpa-onnx.
+    </p>
+    <p>
+      Nothing leaves the machine. Recordings live in the music folder and the
+      speech model is downloaded once, on first use.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.metruzanca.Overheard.desktop</launchable>
+
+  <url type="homepage">https://github.com/metruzanca/overheard</url>
+  <url type="bugtracker">https://github.com/metruzanca/overheard/issues</url>
+
+  <developer id="io.github.metruzanca">
+    <name>Metru</name>
+  </developer>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Recorder</category>
+  </categories>
+
+  <keywords>
+    <keyword>recording</keyword>
+    <keyword>meeting</keyword>
+    <keyword>transcription</keyword>
+    <keyword>speech</keyword>
+    <keyword>microphone</keyword>
+  </keywords>
+
+  <provides>
+    <binary>overheard</binary>
+  </provides>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.3.0" date="2026-12-09">
+      <description>
+        <p>Record and transcribe inside a Flatpak sandbox.</p>
+      </description>
+    </release>
+  </releases>
+</component>

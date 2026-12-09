@@ -279,7 +279,7 @@ func showAbout(app *adw.Application) {
 	about.SetApplicationName("Overheard")
 	about.SetApplicationIcon(appID)
 	about.SetDeveloperName("Metru")
-	about.SetVersion("0.2.0")
+	about.SetVersion("0.3.0")
 	about.SetWebsite("https://github.com/metruzanca/overheard")
 
 	active := app.GetActiveWindow()

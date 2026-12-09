@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Overheard
+Comment=Record meetings and transcribe them locally
+Exec=overheard
+Icon=io.github.metruzanca.Overheard
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Recorder;
+Keywords=recording;meeting;transcription;speech;microphone;
+StartupNotify=true
+StartupWMClass=io.github.metruzanca.Overheard
