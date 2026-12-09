@@ -1,8 +1,15 @@
 package main
 
 import (
+	"context"
+	"flag"
+	"fmt"
 	"log"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gio"
@@ -13,86 +20,117 @@ import (
 const appID = "io.github.metruzanca.Overheard"
 
 var (
-	mainWindow *adw.ApplicationWindow
-	appTray    *tray
-	trayActive bool
+	idleKeepMu sync.Mutex
+	idleKeep   []any
 )
 
 func main() {
-	app := adw.NewApplication(appID, gio.GApplicationDefaultFlagsValue)
-	defer app.Unref()
+	sessionsDir := flag.String("sessions-dir", defaultSessionsDir(), "directory that holds recorded sessions")
+	modelsDir := flag.String("models-dir", defaultModelsDir(), "directory that holds speech models")
+	recordFor := flag.Duration("record", 0, "record for this duration without a UI, then exit")
+	transcribeDir := flag.String("transcribe", "", "transcribe an existing session directory, then exit")
+	flag.Parse()
 
-	onActivate := func(gio.Application) {
-		presentMainWindow(app)
-	}
-	app.ConnectActivate(&onActivate)
+	app := newAppState(*sessionsDir, *modelsDir)
 
-	addAction(app, "new-window", func() {
-		win := buildWindow(app)
-		app.AddWindow(&win.Window)
-		win.Present()
-	})
-	addAction(app, "close-window", func() {
-		if w := app.GetActiveWindow(); w != nil {
-			w.Close()
+	if *transcribeDir != "" {
+		if err := runTranscribe(app, *transcribeDir); err != nil {
+			log.Fatal(err)
 		}
-	})
-	addAction(app, "about", func() {
-		showAbout(app)
-	})
-	addAction(app, "quit", func() {
-		app.Quit()
-	})
-
-	app.SetAccelsForAction("app.new-window", []string{"<Control>n"})
-	app.SetAccelsForAction("app.close-window", []string{"<Control>w"})
-	app.SetAccelsForAction("app.quit", []string{"<Control>q"})
-
-	// The tray icon keeps the process alive when the window is hidden.
-	t, err := startTray(
-		func() { idle(func() { presentMainWindow(app) }) },
-		func() { idle(func() { app.Quit() }) },
-	)
-	if err != nil {
-		log.Printf("tray icon unavailable: %v", err)
-	} else {
-		appTray = t
-		trayActive = true
-		app.Hold()
+		return
 	}
-
-	code := app.Run(int32(len(os.Args)), os.Args)
-	if appTray != nil {
-		appTray.Close()
+	if *recordFor > 0 {
+		if err := runHeadless(app, *recordFor); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
-	if trayActive {
-		app.Release()
-	}
-	if code != 0 {
-		os.Exit(int(code))
-	}
+	runGUI(app)
 }
 
-// idle runs fn on the GTK main loop. DBus callbacks arrive on their own
-// goroutines, so all UI work has to be marshalled back.
+// idle runs fn on the GTK main loop. DBus and worker callbacks arrive on
+// their own goroutines, so all UI work has to be marshalled back. The
+// callback is kept alive because GLib only stores its C pointer.
 func idle(fn func()) {
 	cb := glib.SourceFunc(func(uintptr) bool {
 		fn()
 		return false
 	})
+	idleKeepMu.Lock()
+	idleKeep = append(idleKeep, &cb)
+	idleKeepMu.Unlock()
 	glib.IdleAdd(&cb, 0)
 }
 
-// presentMainWindow creates the main window on first use and shows it
-// afterwards. It is hidden rather than destroyed when closed while the tray
-// icon is active.
-func presentMainWindow(app *adw.Application) {
-	if mainWindow == nil {
-		mainWindow = buildWindow(app)
-		mainWindow.SetHideOnClose(trayActive)
-		app.AddWindow(&mainWindow.Window)
+func runGUI(a *appState) {
+	for _, tool := range []string{"pw-record", "pw-metadata", "pw-dump", "ffmpeg", "sherpa-onnx-offline"} {
+		if err := requireTool(tool); err != nil {
+			log.Fatal(err)
+		}
 	}
-	mainWindow.Present()
+
+	gapp := adw.NewApplication(appID, gio.GApplicationDefaultFlagsValue)
+
+	var u *ui
+	ensureUI := func() *ui {
+		if u == nil {
+			u = buildUI(a, gapp)
+			a.attachUI(u)
+			u.setIdle()
+			u.refreshSessions()
+		}
+		return u
+	}
+
+	onActivate := func(gio.Application) {
+		ensureUI().present()
+	}
+	gapp.ConnectActivate(&onActivate)
+
+	addAction(gapp, "toggle-recording", func() { go a.toggle() })
+	addAction(gapp, "show-sessions", func() {
+		w := ensureUI()
+		w.present()
+		w.stack.SetVisibleChildName("sessions")
+	})
+	addAction(gapp, "about", func() { showAbout(gapp) })
+	addAction(gapp, "quit", func() {
+		a.shutdown()
+		gapp.Quit()
+	})
+
+	gapp.SetAccelsForAction("app.toggle-recording", []string{"<Control>r"})
+	gapp.SetAccelsForAction("app.quit", []string{"<Control>q"})
+
+	t, err := startTray(
+		func() { idle(func() { ensureUI().present() }) },
+		func() { go a.toggle() },
+		func() { idle(func() { a.shutdown(); gapp.Quit() }) },
+	)
+	if err != nil {
+		log.Printf("tray icon unavailable: %v", err)
+	} else {
+		gapp.Hold()
+	}
+
+	// Hide on close only when the tray can bring the window back.
+	onActivate = func(gio.Application) {
+		w := ensureUI()
+		if t != nil {
+			w.win.SetHideOnClose(true)
+		}
+		w.present()
+	}
+
+	// Our own flags are not GApplication options.
+	code := gapp.Run(1, os.Args[:1])
+	if t != nil {
+		t.Close()
+		gapp.Release()
+	}
+	if code != 0 {
+		os.Exit(int(code))
+	}
 }
 
 // addAction registers a parameterless application action and wires its activate
@@ -107,42 +145,10 @@ func addAction(app *adw.Application, name string, fn func()) {
 	app.AddAction(action)
 }
 
-// buildWindow builds an application window: an Adwaita header bar with a
-// hamburger menu button, and a centered greeting in the content area.
-func buildWindow(app *adw.Application) *adw.ApplicationWindow {
-	win := adw.NewApplicationWindow(&app.Application)
-	win.SetTitle("Overheard")
-	win.SetDefaultSize(720, 480)
-
-	header := adw.NewHeaderBar()
-	header.PackEnd(&buildMenuButton().Widget)
-
-	content := gtk.NewBox(gtk.OrientationVerticalValue, 8)
-	content.SetHalign(gtk.AlignCenterValue)
-	content.SetValign(gtk.AlignCenterValue)
-	content.SetHexpand(true)
-	content.SetVexpand(true)
-
-	title := gtk.NewLabel("Hello, World!")
-	title.AddCssClass("title-1")
-	content.Append(&title.Widget)
-
-	subtitle := gtk.NewLabel("GTK4 + libadwaita, from Go, without cgo")
-	subtitle.AddCssClass("dim-label")
-	content.Append(&subtitle.Widget)
-
-	toolbar := adw.NewToolbarView()
-	toolbar.AddTopBar(&header.Widget)
-	toolbar.SetContent(&content.Widget)
-
-	win.SetContent(&toolbar.Widget)
-	return win
-}
-
-// buildMenuButton returns the header bar's primary menu button.
 func buildMenuButton() *gtk.MenuButton {
 	appSection := gio.NewMenu()
-	appSection.Append("New Window", "app.new-window")
+	appSection.Append("Start/Stop Recording", "app.toggle-recording")
+	appSection.Append("Sessions", "app.show-sessions")
 	appSection.Append("About Overheard", "app.about")
 
 	quitSection := gio.NewMenu()
@@ -164,7 +170,7 @@ func showAbout(app *adw.Application) {
 	about.SetApplicationName("Overheard")
 	about.SetApplicationIcon(appID)
 	about.SetDeveloperName("Metru")
-	about.SetVersion("0.1.0")
+	about.SetVersion("0.2.0")
 	about.SetWebsite("https://github.com/metruzanca/overheard")
 
 	active := app.GetActiveWindow()
@@ -172,4 +178,74 @@ func showAbout(app *adw.Application) {
 		return
 	}
 	about.Present(&active.Widget)
+}
+
+func progressPrinter(last *string) progressFunc {
+	return func(frac float64, msg string) {
+		if msg == "" || msg == *last {
+			return
+		}
+		*last = msg
+		fmt.Fprintf(os.Stderr, "[%3.0f%%] %s\n", frac*100, msg)
+	}
+}
+
+func checkPipelineTools() error {
+	for _, tool := range []string{"pw-record", "pw-metadata", "pw-dump", "ffmpeg", "sherpa-onnx-offline"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return fmt.Errorf("%s is not on PATH; run inside the project nix shell", tool)
+		}
+	}
+	return nil
+}
+
+func runHeadless(a *appState, d time.Duration) error {
+	if err := checkPipelineTools(); err != nil {
+		return err
+	}
+	var last string
+	progress := progressPrinter(&last)
+
+	m, err := ensureModel(a.ctx, a.modelsDir, nil)
+	if err != nil {
+		return err
+	}
+	s, err := createSession(a.sessionsDir)
+	if err != nil {
+		return err
+	}
+	r := newRecorder(s)
+	if err := r.start(a.ctx); err != nil {
+		s.setStatus(statusFailed, err.Error())
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "recording %s for %s\n", s.Dir, d)
+	time.Sleep(d)
+	parts := r.stop(a.ctx)
+
+	if err := finalizeSession(a.ctx, s, parts, m, progress); err != nil {
+		return err
+	}
+	fmt.Println(s.Dir)
+	return nil
+}
+
+func runTranscribe(a *appState, dir string) error {
+	if err := checkPipelineTools(); err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	s, err := openSession(abs)
+	if err != nil {
+		return err
+	}
+	m, err := ensureModel(a.ctx, a.modelsDir, nil)
+	if err != nil {
+		return err
+	}
+	var last string
+	return a.recoverSession(context.Background(), s, m, progressPrinter(&last))
 }

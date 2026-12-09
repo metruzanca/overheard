@@ -21,10 +21,11 @@ const (
 // tray is a StatusNotifierItem backed by a DBusMenu. GNOME Shell shows it in
 // the top bar through the AppIndicator extension.
 type tray struct {
-	conn    *dbus.Conn
-	busName string
-	onShow  func()
-	onQuit  func()
+	conn     *dbus.Conn
+	busName  string
+	onShow   func()
+	onToggle func()
+	onQuit   func()
 }
 
 type sniItem struct{ tray *tray }
@@ -62,17 +63,18 @@ type menuEvent struct {
 	Timestamp uint32
 }
 
-func startTray(onShow, onQuit func()) (*tray, error) {
+func startTray(onShow, onToggle, onQuit func()) (*tray, error) {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return nil, fmt.Errorf("connect to session bus: %w", err)
 	}
 
 	t := &tray{
-		conn:    conn,
-		busName: fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid()),
-		onShow:  onShow,
-		onQuit:  onQuit,
+		conn:     conn,
+		busName:  fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid()),
+		onShow:   onShow,
+		onToggle: onToggle,
+		onQuit:   onQuit,
 	}
 
 	if err := t.export(); err != nil {
@@ -214,6 +216,8 @@ func (t *tray) clicked(id int32) {
 	switch id {
 	case 1:
 		t.onShow()
+	case 4:
+		t.onToggle()
 	case 3:
 		t.onQuit()
 	}
@@ -237,6 +241,7 @@ func (t *tray) layout(id int32) menuLayout {
 			},
 			Children: []dbus.Variant{
 				dbus.MakeVariant(item(1, "Show Overheard")),
+				dbus.MakeVariant(item(4, "Start/Stop Recording")),
 				dbus.MakeVariant(menuLayout{ID: 2, Properties: map[string]dbus.Variant{
 					"type":    dbus.MakeVariant("separator"),
 					"visible": dbus.MakeVariant(true),
@@ -248,6 +253,8 @@ func (t *tray) layout(id int32) menuLayout {
 		return item(1, "Show Overheard")
 	case 3:
 		return item(3, "Quit")
+	case 4:
+		return item(4, "Start/Stop Recording")
 	default:
 		return menuLayout{ID: id, Properties: map[string]dbus.Variant{}}
 	}
