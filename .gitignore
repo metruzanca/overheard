@@ -1,3 +1,4 @@
 overheard
 result
 *.test
+.direnv/
