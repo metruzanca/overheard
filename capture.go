@@ -279,6 +279,7 @@ func (r *recorder) pollDefaults(ctx context.Context) {
 		mic, sink, err := resolveDefaults(ctx)
 		if err != nil {
 			// A transient failure must not kill a recording.
+			logf("capture: could not resolve defaults: %v", err)
 			continue
 		}
 		r.maybeRotate(ctx, "mic", mic)
@@ -294,6 +295,7 @@ func (r *recorder) maybeRotate(ctx context.Context, origin string, dev audioDevi
 	if !changed {
 		return
 	}
+	logf("capture: %s default changed from %q to %q", origin, cur.Device.Name, dev.Name)
 	// Stop the old part before opening the new one. The short gap is filled
 	// with silence when the track timeline is assembled.
 	if cur != nil {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -75,6 +76,28 @@ const (
 	lastTokenTrailingMs = 400
 )
 
+func isPunctuationToken(tok string) bool {
+	trimmed := strings.TrimSpace(tok)
+	if trimmed == "" {
+		return false
+	}
+	for _, r := range trimmed {
+		if !strings.ContainsRune(".,?!;:\u2014\u2013-", r) {
+			return false
+		}
+	}
+	return true
+}
+
+func startsUpper(tok string) bool {
+	trimmed := strings.TrimSpace(tok)
+	if trimmed == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(trimmed)
+	return unicode.IsUpper(r) || unicode.IsDigit(r)
+}
+
 func estimateTokenMs(tok string) int64 {
 	n := utf8.RuneCountInString(strings.TrimSpace(tok))
 	ms := int64(45*n) + 50
@@ -125,9 +148,11 @@ func segmentsFromTokens(tokens []string, times []float64) []segment {
 			end += lastTokenTrailingMs
 		}
 
-		if startMs >= 0 {
+		// Parakeet sometimes stamps a closing punctuation token at the start
+		// of the following word. Keep it with the sentence it belongs to.
+		if startMs >= 0 && !isPunctuationToken(tok) {
 			gap := start - endMs
-			if gap > segmentGapMs || (prevSentenceEnd && gap > sentenceGapMs) || end-startMs > segmentMaxDuration {
+			if gap > segmentGapMs || (prevSentenceEnd && (gap > sentenceGapMs || startsUpper(tok))) || end-startMs > segmentMaxDuration {
 				flush()
 			}
 		}

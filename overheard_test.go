@@ -153,3 +153,18 @@ update: id:0 key:'default.audio.source' value:'{"name":"mic.one"}' type:'Spa:Str
 		t.Errorf("got mic=%q sink=%q", mic, sink)
 	}
 }
+
+func TestPunctuationStaysWithPreviousSentence(t *testing.T) {
+	tokens := []string{" yes", ".", " It", " is", "."}
+	times := []float64{0.0, 1.2, 1.3, 1.5, 1.6}
+	segs := segmentsFromTokens(tokens, times)
+	if len(segs) != 2 {
+		t.Fatalf("got %d segments: %+v", len(segs), segs)
+	}
+	if segs[0].Text != "yes." {
+		t.Errorf("first segment = %q", segs[0].Text)
+	}
+	if segs[1].Text != "It is." {
+		t.Errorf("second segment = %q", segs[1].Text)
+	}
+}

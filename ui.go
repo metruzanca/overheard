@@ -33,12 +33,15 @@ type ui struct {
 	reveal   *gtk.Button
 	retry    *gtk.Button
 
-	keep      []any
-	selected  *sessionSummary
-	rec       *recorder
-	sess      *session
-	ticks     int
-	restoring bool
+	keep       []any
+	selected   *sessionSummary
+	mediaDir   string
+	renderedID string
+	renderedSt string
+	rec        *recorder
+	sess       *session
+	ticks      int
+	restoring  bool
 }
 
 func buildUI(app *appState, gapp *adw.Application) *ui {
@@ -381,6 +384,9 @@ func (u *ui) refreshSessions() {
 			u.list.SelectRow(row)
 			u.restoring = false
 		}
+		// Refresh the pane in place. The summary may have changed from
+		// pending to done while the row stayed selected.
+		u.showDetail(s)
 		return
 	}
 	// The selected session disappeared; clear the detail pane.
@@ -452,22 +458,44 @@ func (u *ui) selectRow(index int) {
 	}
 	s := u.rows[index]
 	u.selected = &s
+	u.renderedID = ""
+	u.showDetail(s)
+}
+
+// showDetail fills the right pane for a session. It is called both when the
+// selection changes and when the list refreshes, so it must not disturb
+// playback or re-render the same text twice.
+func (u *ui) showDetail(s sessionSummary) {
 	u.title.SetLabel(s.StartedAt.Format("2006-01-02 15:04"))
 	u.reveal.SetVisible(true)
+	u.retry.SetVisible(s.Status != statusDone || !s.HasText)
 
-	if u.media != nil {
-		u.media.Pause()
-		u.media = nil
-	}
 	mix := filepath.Join(s.Dir, "mix.opus")
 	if s.HasAudio && fileExists(mix) {
-		u.media = gtk.NewMediaFileForFilename(mix)
-		u.media.SetLoop(false)
-		u.controls.SetMediaStream(&u.media.MediaStream)
+		if u.mediaDir != s.Dir {
+			if u.media != nil {
+				u.media.Pause()
+			}
+			u.media = gtk.NewMediaFileForFilename(mix)
+			u.media.SetLoop(false)
+			u.mediaDir = s.Dir
+			u.controls.SetMediaStream(&u.media.MediaStream)
+		}
 		u.controls.SetVisible(true)
 	} else {
+		if u.media != nil {
+			u.media.Pause()
+		}
+		u.media = nil
+		u.mediaDir = ""
 		u.controls.SetVisible(false)
 	}
+
+	if u.renderedID == s.Dir && u.renderedSt == s.Status {
+		return
+	}
+	u.renderedID = s.Dir
+	u.renderedSt = s.Status
 
 	if tf, err := readTranscript(filepath.Join(s.Dir, "transcript.json")); err == nil {
 		u.buffer.SetText("", 0)
@@ -481,8 +509,6 @@ func (u *ui) selectRow(index int) {
 	} else {
 		u.buffer.SetText("No transcript yet.", -1)
 	}
-
-	u.retry.SetVisible(s.Status != statusDone || !s.HasText)
 }
 
 func (u *ui) present() {
