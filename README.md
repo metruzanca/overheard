@@ -12,7 +12,7 @@ nix-shell --run 'go run .'
 
 `shell.nix` provides GTK4, libadwaita, PipeWire tools, ffmpeg and sherpa-onnx. The speech model (about 500 MB) is downloaded into `~/.local/share/overheard/models` on first Start and verified with a pinned SHA-256.
 
-Start and stop from the window button, the tray item, or `Ctrl+R`. Closing the window hides it while the tray icon keeps the app alive. While recording, the tray icon changes, the menu item becomes Stop Recording, and the elapsed time is shown in the menu.
+Start and stop from the window button, the tray item, or `Ctrl+R`. Closing the window hides it while the tray icon keeps the app alive. While recording, the tray icon, window icon, and header app icon switch from a microphone to a red record dot. The menu item becomes Stop Recording and the elapsed time is shown in the menu.
 
 Quitting during a recording opens a confirmation with three choices: cancel, save the audio for later transcription, or discard the recording entirely.
 

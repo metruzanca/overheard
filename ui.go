@@ -15,6 +15,7 @@ type ui struct {
 	app *appState
 	win *adw.ApplicationWindow
 
+	icon         *gtk.Image
 	status       *gtk.Label
 	elapsed      *gtk.Label
 	micLabel     *gtk.Label
@@ -63,6 +64,14 @@ func buildUI(app *appState, gapp *adw.Application) *ui {
 
 	header := adw.NewHeaderBar()
 	header.SetTitleWidget(&switcher.Widget)
+
+	u.icon = gtk.NewImageFromIconName("audio-input-microphone-symbolic")
+	u.icon.SetPixelSize(20)
+	u.icon.SetMarginStart(8)
+	u.icon.SetMarginEnd(8)
+	u.icon.SetTooltipText("Idle")
+	header.PackStart(&u.icon.Widget)
+
 	header.PackEnd(&buildMenuButton().Widget)
 
 	toolbar := adw.NewToolbarView()
@@ -70,6 +79,7 @@ func buildUI(app *appState, gapp *adw.Application) *ui {
 	toolbar.SetContent(&stack.Widget)
 
 	win.SetContent(&toolbar.Widget)
+	win.SetIconName("audio-input-microphone-symbolic")
 	u.win = win
 
 	u.installTimer()
@@ -302,6 +312,7 @@ func (u *ui) setRecording(s *session, r *recorder) {
 		u.rec = r
 		u.sess = s
 		u.status.SetLabel("Recording")
+		u.setAppIcon("media-record-symbolic", "Recording")
 		u.elapsed.SetLabel("0:00")
 		u.elapsed.SetVisible(true)
 		u.toggleButton.SetLabel("Stop recording")
@@ -317,6 +328,7 @@ func (u *ui) setIdle() {
 		u.rec = nil
 		u.sess = nil
 		u.status.SetLabel("Idle")
+		u.setAppIcon("audio-input-microphone-symbolic", "Idle")
 		u.hasError = false
 		u.elapsed.SetVisible(false)
 		u.toggleButton.SetLabel("Start recording")
@@ -581,6 +593,20 @@ func (u *ui) showDetail(s sessionSummary) {
 		u.buffer.SetText(s.Error, -1)
 	} else {
 		u.buffer.SetText("No transcript yet.", -1)
+	}
+}
+
+// setAppIcon mirrors the recording state in the header icon and the window
+// icon. Wayland shells take the dock icon from the desktop file, so the header
+// icon is the reliable in-app cue.
+func (u *ui) setAppIcon(name, tooltip string) {
+	u.icon.SetFromIconName(name)
+	u.icon.SetTooltipText(tooltip)
+	u.win.SetIconName(name)
+	if name == "media-record-symbolic" {
+		u.icon.AddCssClass("error")
+	} else {
+		u.icon.RemoveCssClass("error")
 	}
 }
 
