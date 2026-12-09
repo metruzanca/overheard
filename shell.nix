@@ -22,7 +22,10 @@ pkgs.mkShell {
   ];
 
   # mise exports GOROOT for its own Go, which breaks the Go from nixpkgs.
+  # A shared GOCACHE cannot hold objects from two toolchains either, so the
+  # shell's Go gets its own cache keyed by version.
   shellHook = ''
     unset GOROOT
+    export GOCACHE="''${XDG_CACHE_HOME:-$HOME/.cache}/go-build-${pkgs.go.version}"
   '';
 }
