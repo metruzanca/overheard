@@ -1,0 +1,51 @@
+# Glossary
+
+The vocabulary of Overheard. One recording product, one language.
+
+## Session
+
+**What it is**: One interval between pressing Start and pressing Stop. It owns a folder, two audio timelines and one transcript.
+
+**Not**: A device connection, a single utterance, or the lifetime of the app.
+
+## Track
+
+**What it is**: The complete audio timeline for one origin across a whole session. A track is the thing you listen to and transcribe.
+
+**Not**: A device. A track may have been recorded from several devices.
+
+## Origin
+
+**What it is**: What a track represents. There are exactly two: `mic`, the local speaker, and `system`, what the computer plays.
+
+**Not**: A speaker identity. Origin answers "which side of the conversation", not "who exactly".
+
+## Device
+
+**What it is**: The PipeWire node a recording currently comes from. It can change during a session when the default mic or sink changes.
+
+**Not**: The same thing as an origin. A headset swap changes the device, never the origin.
+
+## Part
+
+**What it is**: A contiguous recording of one origin from one device. A track is assembled from one or more parts, with silence filling the gaps between them.
+
+**Not**: A user-visible artifact. Only tracks are surfaced.
+
+## Segment
+
+**What it is**: A timestamped span of recognized speech on one track, produced by grouping recognized tokens at pauses and sentence boundaries.
+
+**Not**: An utterance in the acoustic sense. Adjacent segments may be one breath group split for readability.
+
+## Transcript
+
+**What it is**: The segments from both tracks, ordered by time and labeled by origin. The portable form is `transcript.md`; the structured form is `transcript.json`.
+
+**Not**: A verbatim record of everything audible. It contains only what the model recognized.
+
+## Model
+
+**What it is**: The local speech recognition package. Currently Parakeet Unified EN 0.6B, English only, run through sherpa-onnx.
+
+**Not**: A cloud service. No audio leaves the machine.
