@@ -6,21 +6,39 @@ Nothing leaves the machine.
 
 ## Install
 
-Overheard is distributed as a Flatpak bundle on GitHub releases. Flathub is
-only needed for the GNOME runtime it depends on.
+### With automatic updates
+
+The repository is published to GitHub Pages, so updates arrive through
+`flatpak update` and GNOME Software. Flathub is only needed for the GNOME
+runtime.
 
 ```sh
-flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak remote-add --if-not-exists --user overheard https://metruzanca.github.io/overheard/io.github.metruzanca.Overheard.flatpakrepo
+flatpak install --user overheard io.github.metruzanca.Overheard
+```
+
+On NixOS, declare the third-party remote in `services.flatpak.remotes`
+(nix-flatpak), then install the app imperatively:
+
+```nix
+services.flatpak.remotes = [
+  {
+    name = "overheard";
+    location = "https://metruzanca.github.io/overheard/io.github.metruzanca.Overheard.flatpakrepo";
+  }
+];
+```
+
+### From a release bundle
+
+Each release also carries a single-file bundle. Installing it again upgrades
+the app, and recordings and the downloaded model are kept.
+
+```sh
 flatpak install --user ./io.github.metruzanca.Overheard.flatpak
 flatpak run io.github.metruzanca.Overheard
 ```
-
-To update, download the newer bundle and install it again. Recordings and the
-downloaded model are kept.
-
-On NixOS, enable Flatpak and the Flathub remote in the system configuration,
-then install the bundle as a user. The declarative module in `nixfiles` already
-does this.
 
 ### Building the bundle
 
