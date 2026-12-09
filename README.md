@@ -14,6 +14,13 @@ flatpak install --user overheard io.github.metruzanca.Overheard
 
 Updates arrive through `flatpak update` and GNOME Software. The speech model (about 500 MB) is downloaded on first Start and verified with a pinned SHA-256.
 
+The Flatpak also installs the command line interface on your `PATH` as
+`io.github.metruzanca.Overheard`. Link it to the shorter name if you like:
+
+```sh
+ln -sf "$(command -v io.github.metruzanca.Overheard)" ~/.local/bin/overheard
+```
+
 ## Usage
 
 Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Startup in the main menu starts Overheard in the tray at login. Closing the window hides it while the tray icon keeps the app alive. While recording, the tray icon switches from a microphone to a record dot (a red pixmap is provided as a fallback for themes without the symbolic icon). The menu item becomes Stop Recording and the elapsed time is shown in the menu.
@@ -24,8 +31,8 @@ In the Sessions page, select a session to read it and play it back. The same pan
 
 ## Layout
 
-- `main.go` parses flags and nothing else.
-- `internal/overheard` holds capture, sessions, recognition, transcript, UI and tray.
+- `main.go` calls the command line entry point.
+- `internal/overheard` holds capture, sessions, recognition, transcript, UI, tray and CLI.
 
 ## Output
 
@@ -40,17 +47,25 @@ $XDG_MUSIC_DIR/overheard/sessions/20261209-104256/
 ```
 
 The music folder defaults to `~/Music` and follows the XDG user directory when
-the desktop uses a localized name. Override the root with `-sessions-dir` or
+the desktop uses a localized name. Override the root with `--sessions-dir` or
 `OVERHEARD_SESSIONS_DIR`.
 
 ## Command line
 
 ```sh
-overheard -record 30s            # record and transcribe without a UI
-overheard -transcribe DIR        # re-run transcription for a session
-overheard -sessions-dir DIR      # choose where sessions live
-overheard -models-dir DIR        # choose where the model lives
+overheard list                   # sessions, newest first
+overheard show <session>         # metadata and transcript
+overheard path <session>         # session directory
+overheard record --duration 30s  # record without opening the window
+overheard transcribe <session>   # run transcription again
+overheard version
+
+overheard list --json            # machine-readable output
+overheard show <session> --json
 ```
+
+Use the session ID or a session directory path. From the Flatpak, run the
+exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 
 ## How it works
 
