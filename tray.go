@@ -1,0 +1,254 @@
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/godbus/dbus/v5/prop"
+)
+
+const (
+	sniInterface  = "org.kde.StatusNotifierItem"
+	sniPath       = dbus.ObjectPath("/StatusNotifierItem")
+	menuInterface = "com.canonical.dbusmenu"
+	menuPath      = dbus.ObjectPath("/MenuBar")
+
+	watcherBus  = "org.kde.StatusNotifierWatcher"
+	watcherPath = dbus.ObjectPath("/StatusNotifierWatcher")
+)
+
+// tray is a StatusNotifierItem backed by a DBusMenu. GNOME Shell shows it in
+// the top bar through the AppIndicator extension.
+type tray struct {
+	conn    *dbus.Conn
+	busName string
+	onShow  func()
+	onQuit  func()
+}
+
+type sniItem struct{ tray *tray }
+
+type dbusMenu struct{ tray *tray }
+
+type iconPixmap struct {
+	Width  int32
+	Height int32
+	Data   []byte
+}
+
+type toolTip struct {
+	IconName   string
+	IconPixmap []iconPixmap
+	Title      string
+	Subtitle   string
+}
+
+type menuLayout struct {
+	ID         int32
+	Properties map[string]dbus.Variant
+	Children   []dbus.Variant
+}
+
+type groupProperties struct {
+	ID         int32
+	Properties map[string]dbus.Variant
+}
+
+type menuEvent struct {
+	ID        int32
+	EventID   string
+	Data      dbus.Variant
+	Timestamp uint32
+}
+
+func startTray(onShow, onQuit func()) (*tray, error) {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return nil, fmt.Errorf("connect to session bus: %w", err)
+	}
+
+	t := &tray{
+		conn:    conn,
+		busName: fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid()),
+		onShow:  onShow,
+		onQuit:  onQuit,
+	}
+
+	if err := t.export(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+
+	reply, err := conn.RequestName(t.busName, dbus.NameFlagDoNotQueue)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("request bus name: %w", err)
+	}
+	if reply != dbus.RequestNameReplyPrimaryOwner {
+		conn.Close()
+		return nil, fmt.Errorf("bus name %s already taken", t.busName)
+	}
+
+	watcher := conn.Object(watcherBus, watcherPath)
+	if err := watcher.Call("org.kde.StatusNotifierWatcher.RegisterStatusNotifierItem", 0, t.busName).Err; err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("register with StatusNotifierWatcher: %w", err)
+	}
+
+	return t, nil
+}
+
+func (t *tray) export() error {
+	if err := t.conn.Export(&sniItem{tray: t}, sniPath, sniInterface); err != nil {
+		return fmt.Errorf("export status notifier item: %w", err)
+	}
+	if err := t.conn.Export(&dbusMenu{tray: t}, menuPath, menuInterface); err != nil {
+		return fmt.Errorf("export menu: %w", err)
+	}
+
+	icon := "audio-input-microphone-symbolic"
+	itemProps := prop.Map{
+		sniInterface: {
+			"Category":            {Value: "ApplicationStatus"},
+			"Id":                  {Value: "overheard"},
+			"Title":               {Value: "Overheard"},
+			"Status":              {Value: "Active"},
+			"WindowId":            {Value: int32(0)},
+			"IconName":            {Value: icon},
+			"IconPixmap":          {Value: []iconPixmap{}},
+			"OverlayIconName":     {Value: ""},
+			"OverlayIconPixmap":   {Value: []iconPixmap{}},
+			"AttentionIconName":   {Value: ""},
+			"AttentionIconPixmap": {Value: []iconPixmap{}},
+			"AttentionMovieName":  {Value: ""},
+			"ToolTip": {Value: toolTip{
+				IconName: icon,
+				Title:    "Overheard",
+				Subtitle: "Click to show the window",
+			}},
+			"ItemIsMenu": {Value: false},
+			"Menu":       {Value: menuPath},
+		},
+	}
+	if _, err := prop.Export(t.conn, sniPath, itemProps); err != nil {
+		return fmt.Errorf("export item properties: %w", err)
+	}
+
+	menuProps := prop.Map{
+		menuInterface: {
+			"Version":       {Value: uint32(3)},
+			"TextDirection": {Value: "ltr"},
+			"Status":        {Value: "normal"},
+			"IconThemePath": {Value: []string{}},
+		},
+	}
+	if _, err := prop.Export(t.conn, menuPath, menuProps); err != nil {
+		return fmt.Errorf("export menu properties: %w", err)
+	}
+
+	return nil
+}
+
+// Close releases the bus name and removes the icon from the top bar.
+func (t *tray) Close() {
+	if t.conn != nil {
+		t.conn.Close()
+		t.conn = nil
+	}
+}
+
+// StatusNotifierItem methods.
+
+func (x *sniItem) Activate(_ int32, _ int32) *dbus.Error {
+	x.tray.onShow()
+	return nil
+}
+
+func (x *sniItem) SecondaryActivate(_ int32, _ int32) *dbus.Error { return nil }
+
+func (x *sniItem) ContextMenu(_ int32, _ int32) *dbus.Error { return nil }
+
+func (x *sniItem) Scroll(_ int32, _ string) *dbus.Error { return nil }
+
+func (x *sniItem) ProvideXdgActivationToken(_ string) *dbus.Error { return nil }
+
+// DBusMenu methods.
+
+func (x *dbusMenu) GetLayout(parentID int32, _ int32, _ []string) (uint32, menuLayout, *dbus.Error) {
+	return 1, x.tray.layout(parentID), nil
+}
+
+func (x *dbusMenu) GetGroupProperties(ids []int32, _ []string) ([]groupProperties, *dbus.Error) {
+	out := make([]groupProperties, 0, len(ids))
+	for _, id := range ids {
+		l := x.tray.layout(id)
+		out = append(out, groupProperties{ID: l.ID, Properties: l.Properties})
+	}
+	return out, nil
+}
+
+func (x *dbusMenu) Event(id int32, eventID string, _ dbus.Variant, _ uint32) *dbus.Error {
+	if eventID == "clicked" {
+		x.tray.clicked(id)
+	}
+	return nil
+}
+
+func (x *dbusMenu) EventGroup(events []menuEvent) ([]int32, *dbus.Error) {
+	for _, e := range events {
+		if e.EventID == "clicked" {
+			x.tray.clicked(e.ID)
+		}
+	}
+	return []int32{}, nil
+}
+
+func (x *dbusMenu) AboutToShow(_ int32) (bool, *dbus.Error) { return false, nil }
+
+func (x *dbusMenu) AboutToShowGroup(_ []int32) ([]int32, []int32, *dbus.Error) {
+	return []int32{}, []int32{}, nil
+}
+
+func (t *tray) clicked(id int32) {
+	switch id {
+	case 1:
+		t.onShow()
+	case 3:
+		t.onQuit()
+	}
+}
+
+func (t *tray) layout(id int32) menuLayout {
+	item := func(id int32, label string) menuLayout {
+		return menuLayout{ID: id, Properties: map[string]dbus.Variant{
+			"label":   dbus.MakeVariant(label),
+			"enabled": dbus.MakeVariant(true),
+			"visible": dbus.MakeVariant(true),
+		}}
+	}
+
+	switch id {
+	case 0:
+		return menuLayout{
+			ID: 0,
+			Properties: map[string]dbus.Variant{
+				"children-display": dbus.MakeVariant("submenu"),
+			},
+			Children: []dbus.Variant{
+				dbus.MakeVariant(item(1, "Show Overheard")),
+				dbus.MakeVariant(menuLayout{ID: 2, Properties: map[string]dbus.Variant{
+					"type":    dbus.MakeVariant("separator"),
+					"visible": dbus.MakeVariant(true),
+				}}),
+				dbus.MakeVariant(item(3, "Quit")),
+			},
+		}
+	case 1:
+		return item(1, "Show Overheard")
+	case 3:
+		return item(3, "Quit")
+	default:
+		return menuLayout{ID: id, Properties: map[string]dbus.Variant{}}
+	}
+}
