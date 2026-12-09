@@ -1,4 +1,4 @@
-name: Flatpak bundle
+name: Flatpak
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build bundle
+    name: Build bundle and repository
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
@@ -19,11 +19,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Restore the Pages repository
+        run: |
+          mkdir -p repo
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch --depth=1 origin gh-pages
+            git archive --format=tar origin/gh-pages | tar -x -C repo
+          fi
+
+      - name: Import the signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          gpg --list-secret-keys --keyid-format=long
+
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           bundle: io.github.metruzanca.Overheard.flatpak
           manifest-path: flatpak/io.github.metruzanca.Overheard.yml
           branch: stable
+          gpg-sign: ${{ secrets.FLATPAK_GPG_KEY_ID }}
 
       - name: Smoke test the bundle
         run: |
@@ -35,6 +51,55 @@ jobs:
             ldd /app/bin/overheard | grep "not found" && exit 1
             exit 0
           '
+
+      - name: Update the Pages repository
+        env:
+          GPG_KEY_ID: ${{ secrets.FLATPAK_GPG_KEY_ID }}
+        run: |
+          flatpak build-update-repo \
+            --gpg-sign="$GPG_KEY_ID" \
+            --generate-static-deltas \
+            --prune \
+            --prune-depth=2 \
+            --default-branch=stable \
+            --title="Overheard" \
+            --comment="Development builds of Overheard" \
+            --homepage="https://github.com/metruzanca/overheard" \
+            repo
+          mkdir -p public
+          cp -a repo/. public/
+          cp io.github.metruzanca.Overheard.flatpakrepo public/
+          touch public/.nojekyll
+          cat > public/index.html <<'EOF'
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8">
+              <title>Overheard Flatpak repository</title>
+              <style>
+                body { font-family: sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
+                pre { background: #f4f4f4; padding: 1rem; overflow-x: auto; }
+              </style>
+            </head>
+            <body>
+              <h1>Overheard Flatpak repository</h1>
+              <p>Add this repository:</p>
+              <pre>flatpak remote-add --if-not-exists --user overheard https://metruzanca.github.io/overheard/io.github.metruzanca.Overheard.flatpakrepo</pre>
+              <p>Install the app:</p>
+              <pre>flatpak install --user overheard io.github.metruzanca.Overheard</pre>
+              <p>Updates arrive through <code>flatpak update</code> and GNOME Software.</p>
+              <p><a href="https://github.com/metruzanca/overheard">Source code</a></p>
+            </body>
+          </html>
+          EOF
+
+      - name: Publish the repository
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public
+          publish_branch: gh-pages
+          force_orphan: false
 
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
