@@ -184,15 +184,15 @@ func (s *session) track(origin string) string {
 
 // sessionSummary is what the browser lists.
 type sessionSummary struct {
-	Dir        string
-	ID         string
-	StartedAt  time.Time
-	DurationMs int64
-	Status     string
-	Error      string
-	Snippet    string
-	HasAudio   bool
-	HasText    bool
+	Dir        string    `json:"dir"`
+	ID         string    `json:"id"`
+	StartedAt  time.Time `json:"started_at"`
+	DurationMs int64     `json:"duration_ms"`
+	Status     string    `json:"status"`
+	Error      string    `json:"error,omitempty"`
+	Snippet    string    `json:"snippet,omitempty"`
+	HasAudio   bool      `json:"has_audio"`
+	HasText    bool      `json:"has_text"`
 }
 
 func loadSessions(root string) ([]sessionSummary, error) {

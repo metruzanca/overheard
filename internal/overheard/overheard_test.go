@@ -3,6 +3,7 @@ package overheard
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,6 +205,69 @@ func TestAutostartFile(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("autostart entry still exists: %v", err)
+	}
+}
+
+func TestResolveSessionDir(t *testing.T) {
+	root := t.TempDir()
+	id := "20261209-104256"
+	dir := filepath.Join(root, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, arg := range []string{id, dir} {
+		got, err := resolveSessionDir(root, arg)
+		if err != nil {
+			t.Fatalf("resolve %q: %v", arg, err)
+		}
+		if got != dir {
+			t.Errorf("resolve %q = %q, want %q", arg, got, dir)
+		}
+	}
+	if _, err := resolveSessionDir(root, "missing"); err == nil {
+		t.Error("missing session resolved without an error")
+	}
+}
+
+func TestListJSON(t *testing.T) {
+	root := t.TempDir()
+	id := "20261209-104256"
+	dir := filepath.Join(root, id)
+	if err := os.MkdirAll(filepath.Join(dir, "parts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := sessionManifest{
+		Schema:     transcriptSchema,
+		ID:         id,
+		StartedAt:  time.Date(2026, 12, 9, 10, 42, 56, 0, time.UTC),
+		Status:     statusDone,
+		DurationMs: 63_000,
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := &cliOptions{sessionsDir: root, modelsDir: t.TempDir()}
+	cmd := newRootCommand(opts)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"list", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []sessionSummary
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("decode %q: %v", out.String(), err)
+	}
+	if len(got) != 1 || got[0].ID != id || got[0].DurationMs != 63_000 {
+		t.Errorf("unexpected list output: %+v", got)
 	}
 }
 
