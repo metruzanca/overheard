@@ -16,7 +16,7 @@ Updates arrive through `flatpak update` and GNOME Software. The speech model (ab
 
 ## Usage
 
-Start and stop from the window button, the tray item, or `Ctrl+R`. Closing the window hides it while the tray icon keeps the app alive. While recording, the tray icon switches from a microphone to a record dot (a red pixmap is provided as a fallback for themes without the symbolic icon). The menu item becomes Stop Recording and the elapsed time is shown in the menu.
+Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Startup in the main menu starts Overheard in the tray at login. Closing the window hides it while the tray icon keeps the app alive. While recording, the tray icon switches from a microphone to a record dot (a red pixmap is provided as a fallback for themes without the symbolic icon). The menu item becomes Stop Recording and the elapsed time is shown in the menu.
 
 Quitting during a recording opens a confirmation with three choices: cancel, save the audio for later transcription, or discard the recording entirely.
 
