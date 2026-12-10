@@ -405,3 +405,35 @@ func TestRecordingIconPixmaps(t *testing.T) {
 		t.Errorf("corner alpha = %d, want 0", dot.Data[0])
 	}
 }
+
+func TestLoadSessionsMarksInterruptedRecording(t *testing.T) {
+	root := t.TempDir()
+	stale, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockRecording(live.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlockRecording(lock, live.Dir)
+
+	sums, err := loadSessions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := make(map[string]string, len(sums))
+	for _, s := range sums {
+		status[s.Dir] = s.Status
+	}
+	if got := status[stale.Dir]; got != statusInterrupted {
+		t.Errorf("abandoned session status = %q, want %q", got, statusInterrupted)
+	}
+	if got := status[live.Dir]; got != statusRecording {
+		t.Errorf("live session status = %q, want %q", got, statusRecording)
+	}
+}

@@ -25,11 +25,19 @@ type App struct {
 	model modelSet
 	busy  bool
 
+	shutdownOnce sync.Once
+
 	ui atomic.Pointer[ui]
 }
 
 func New(sessionsDir, modelsDir string) *App {
-	ctx, cancel := context.WithCancel(context.Background())
+	return NewWithContext(context.Background(), sessionsDir, modelsDir)
+}
+
+// NewWithContext ties background work to ctx. Cancelling it, for example from
+// a SIGTERM handler, stops capture and any running process.
+func NewWithContext(ctx context.Context, sessionsDir, modelsDir string) *App {
+	ctx, cancel := context.WithCancel(ctx)
 	return &App{sessionsDir: sessionsDir, modelsDir: modelsDir, ctx: ctx, cancel: cancel}
 }
 
@@ -335,24 +343,27 @@ func (a *App) discard() {
 }
 
 // shutdown saves whatever has been recorded so far and stops background work.
+// It runs at most once, so a signal and an interactive quit cannot race.
 func (a *App) shutdown() {
-	a.mu.Lock()
-	r, s := a.rec, a.sess
-	busy := a.busy
-	a.rec, a.sess = nil, nil
-	a.mu.Unlock()
+	a.shutdownOnce.Do(func() {
+		a.mu.Lock()
+		r, s := a.rec, a.sess
+		busy := a.busy
+		a.rec, a.sess = nil, nil
+		a.mu.Unlock()
 
-	if r != nil {
-		parts := r.stop(context.Background())
-		if err := finalizeAudio(context.Background(), s, parts, nil); err != nil {
-			logf("shutdown: %v", err)
-		} else {
-			s.setStatus(statusPending, "")
-			logf("shutdown: audio saved for %s", s.Manifest.ID)
+		if r != nil {
+			parts := r.stop(context.Background())
+			if err := finalizeAudio(context.Background(), s, parts, nil); err != nil {
+				logf("shutdown: %v", err)
+			} else {
+				s.setStatus(statusPending, "")
+				logf("shutdown: audio saved for %s", s.Manifest.ID)
+			}
 		}
-	}
-	if busy {
-		logf("shutdown while a session was being finalized; it will be offered for retry on next launch")
-	}
-	a.cancel()
+		if busy {
+			logf("shutdown while a session was being finalized; it will be offered for retry on next launch")
+		}
+		a.cancel()
+	})
 }

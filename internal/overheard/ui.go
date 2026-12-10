@@ -508,6 +508,8 @@ func statusLabel(s sessionSummary) string {
 		return "recording"
 	case statusFailed:
 		return "needs retry"
+	case statusInterrupted:
+		return "interrupted, needs retry"
 	case statusPending:
 		return "pending"
 	case statusFinalizing, statusTranscribing:

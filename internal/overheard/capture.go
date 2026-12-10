@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -106,15 +107,27 @@ const (
 	defaultPollEvery = time.Second
 )
 
+// stopTimeout is how long a recorder gets to exit after SIGTERM before its
+// process group is killed. It is a variable so tests can shorten it.
+var stopTimeout = 3 * time.Second
+
 // recorder captures the mic and the system monitor into raw PCM parts and
 // rotates parts when PulseAudio's defaults change.
 type recorder struct {
 	session *session
 	started time.Time
+	// ctx bounds the lifetime of the recorder processes. Cancelling it stops
+	// capture even when stop() is never reached.
+	ctx context.Context
+
+	// newPartCmd builds the capture process for a device. It is a field so
+	// tests can substitute a short-lived process for parec.
+	newPartCmd func(ctx context.Context, dev audioDevice) *exec.Cmd
 
 	mu      sync.Mutex
 	current map[string]*part
 	parts   []*part
+	lock    *os.File
 
 	stopped  chan struct{}
 	stopOnce sync.Once
@@ -129,14 +142,16 @@ type recorder struct {
 
 func newRecorder(s *session) *recorder {
 	return &recorder{
-		session: s,
-		started: time.Now(),
-		current: make(map[string]*part),
-		stopped: make(chan struct{}),
+		session:    s,
+		started:    time.Now(),
+		current:    make(map[string]*part),
+		stopped:    make(chan struct{}),
+		newPartCmd: parecCommand,
 	}
 }
 
 func (r *recorder) start(ctx context.Context) error {
+	r.ctx = ctx
 	if out, err := exec.CommandContext(ctx, "pactl", "info").CombinedOutput(); err != nil {
 		return fmt.Errorf("PulseAudio is not reachable: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -144,16 +159,51 @@ func (r *recorder) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Claim the session before any audio is written so another process can
+	// tell a live recording from an abandoned one.
+	lock, err := lockRecording(r.session.Dir)
+	if err != nil {
+		return fmt.Errorf("lock session: %w", err)
+	}
+	r.lock = lock
 	if err := r.startPart("mic", mic); err != nil {
+		r.releaseLock()
 		return err
 	}
 	if err := r.startPart("system", sink); err != nil {
 		r.stopAll()
+		r.releaseLock()
 		return err
 	}
 	r.wg.Add(1)
 	go r.pollDefaults(ctx)
 	return nil
+}
+
+func (r *recorder) releaseLock() {
+	if r.lock == nil {
+		return
+	}
+	unlockRecording(r.lock, r.session.Dir)
+	r.lock = nil
+}
+
+// parecCommand builds the recorder process for one device. The process is
+// placed in its own group and asks the kernel to kill it if Overheard dies, so
+// a crash or a kill -9 can never leave a recorder appending to the part file.
+func parecCommand(ctx context.Context, dev audioDevice) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "parec",
+		"--device", dev.Name,
+		"--format", "s16le",
+		"--rate", fmt.Sprint(sampleRate),
+		"--channels", fmt.Sprint(channels),
+		"--latency-msec", "100",
+		"--raw",
+	)
+	configureChild(cmd)
+	cmd.Cancel = func() error { return signalChild(cmd, syscall.SIGTERM) }
+	cmd.WaitDelay = 3 * time.Second
+	return cmd
 }
 
 func (r *recorder) startPart(origin string, dev audioDevice) error {
@@ -178,14 +228,11 @@ func (r *recorder) startPart(origin string, dev audioDevice) error {
 	}
 	// parec speaks to the Pulse compatibility layer, where monitor sources
 	// actually exist.
-	cmd := exec.Command("parec",
-		"--device", dev.Name,
-		"--format", "s16le",
-		"--rate", fmt.Sprint(sampleRate),
-		"--channels", fmt.Sprint(channels),
-		"--latency-msec", "100",
-		"--raw",
-	)
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := r.newPartCmd(ctx, dev)
 	cmd.Stdout = f
 	cmd.Stderr = p.log
 	if err := cmd.Start(); err != nil {
@@ -291,11 +338,11 @@ func (r *recorder) stopPart(p *part) {
 		return
 	default:
 	}
-	_ = p.cmd.Process.Signal(os.Interrupt)
+	_ = signalChild(p.cmd, syscall.SIGTERM)
 	select {
 	case <-p.done:
-	case <-time.After(3 * time.Second):
-		_ = p.cmd.Process.Kill()
+	case <-time.After(stopTimeout):
+		_ = signalChild(p.cmd, syscall.SIGKILL)
 		<-p.done
 	}
 }
@@ -320,6 +367,7 @@ func (r *recorder) stop(ctx context.Context) []*part {
 	// it cannot start a part behind our back.
 	r.wg.Wait()
 	r.stopAll()
+	r.releaseLock()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

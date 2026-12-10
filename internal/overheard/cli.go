@@ -1,12 +1,15 @@
 package overheard
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -24,12 +27,19 @@ type cliOptions struct {
 // Main runs the command line interface. With no subcommand it opens the
 // desktop window.
 func Main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	opts := &cliOptions{
 		sessionsDir: DefaultSessionsDir(),
 		modelsDir:   DefaultModelsDir(),
 	}
 	root := newRootCommand(opts)
+	root.SetContext(ctx)
 	if err := root.Execute(); err != nil {
+		if errors.Is(err, errInterrupted) {
+			os.Exit(130)
+		}
 		os.Exit(1)
 	}
 }
@@ -47,7 +57,7 @@ that wrapper to a shorter name for convenience:
 		SilenceUsage: true,
 		Args:         cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			New(opts.sessionsDir, opts.modelsDir).RunGUI(opts.hidden)
+			NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir).RunGUI(opts.hidden)
 			return nil
 		},
 	}
@@ -149,7 +159,7 @@ func newRecordCommand(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return New(opts.sessionsDir, opts.modelsDir).Record(duration)
+			return NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir).Record(duration)
 		},
 	}
 	cmd.Flags().Duration("duration", 30*time.Second, "how long to record")
@@ -166,7 +176,7 @@ func newTranscribeCommand(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return New(opts.sessionsDir, opts.modelsDir).Transcribe(dir)
+			return NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir).Transcribe(dir)
 		},
 	}
 }
@@ -178,7 +188,7 @@ func newGUICommand(opts *cliOptions) *cobra.Command {
 		Short:   "Open the desktop window",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			New(opts.sessionsDir, opts.modelsDir).RunGUI(false)
+			NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir).RunGUI(false)
 			return nil
 		},
 	}

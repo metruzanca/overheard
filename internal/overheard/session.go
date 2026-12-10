@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -20,6 +21,7 @@ const (
 	statusDone         = "done"
 	statusFailed       = "failed"
 	statusPending      = "pending"
+	statusInterrupted  = "interrupted"
 )
 
 var (
@@ -110,6 +112,50 @@ func openSession(dir string) (*session, error) {
 		return nil, fmt.Errorf("parse session.json: %w", err)
 	}
 	return &session{Dir: dir, Manifest: m}, nil
+}
+
+const lockFileName = "recording.lock"
+
+// lockRecording takes an exclusive advisory lock on a session so other
+// processes can tell that it is being recorded. The kernel drops the lock when
+// the process exits, however it exits, so a crash cannot leave a session
+// looking live.
+func lockRecording(dir string) (*os.File, error) {
+	path := filepath.Join(dir, lockFileName)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func unlockRecording(f *os.File, dir string) {
+	if f == nil {
+		return
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
+	_ = os.Remove(filepath.Join(dir, lockFileName))
+}
+
+// recordingAlive reports whether a session is still held by a running
+// recorder. A missing lock file means the session predates locking or was
+// already cleaned up, so it must not be treated as live.
+func recordingAlive(dir string) bool {
+	f, err := os.OpenFile(filepath.Join(dir, lockFileName), os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
 }
 
 func (s *session) save() error {
@@ -212,6 +258,11 @@ func loadSessions(root string) ([]sessionSummary, error) {
 		s, err := openSession(dir)
 		if err != nil {
 			continue
+		}
+		// A recording without a live owner is a leftover from a crash or a
+		// kill, not something still writing audio.
+		if s.Manifest.Status == statusRecording && !recordingAlive(dir) {
+			s.setStatus(statusInterrupted, "recording was interrupted")
 		}
 		sum := sessionSummary{
 			Dir:        dir,

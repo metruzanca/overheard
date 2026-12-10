@@ -165,6 +165,16 @@ func (a *App) RunGUI(hidden bool) {
 	// Add the timeout once the main loop runs.
 	idle(func() { glib.TimeoutAdd(1000, &trayTick, 0) })
 
+	// A SIGINT or SIGTERM cancels the app context. Save the recording and quit
+	// instead of letting the process die with live recorder children.
+	go func() {
+		<-a.ctx.Done()
+		idle(func() {
+			a.shutdown()
+			gapp.Quit()
+		})
+	}()
+
 	// Our own flags are not GApplication options.
 	code := gapp.Run(1, os.Args[:1])
 	if t != nil {
@@ -175,6 +185,10 @@ func (a *App) RunGUI(hidden bool) {
 		os.Exit(int(code))
 	}
 }
+
+// errInterrupted reports that a command stopped early because of a signal.
+// Main turns it into exit code 130. Audio recorded so far is still saved.
+var errInterrupted = errors.New("interrupted")
 
 // Record captures both tracks for d and transcribes them without a UI.
 func (a *App) Record(d time.Duration) error {
@@ -198,8 +212,24 @@ func (a *App) Record(d time.Duration) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "recording %s for %s\n", s.Dir, d)
-	time.Sleep(d)
-	parts := r.stop(a.ctx)
+	interrupted := false
+	select {
+	case <-time.After(d):
+	case <-a.ctx.Done():
+		interrupted = true
+		fmt.Fprintln(os.Stderr, "interrupted; saving what was recorded")
+	}
+	parts := r.stop(context.Background())
+
+	if interrupted {
+		// Archive the audio only. Transcription can be retried later.
+		if err := finalizeAudio(context.Background(), s, parts, progress); err != nil {
+			return err
+		}
+		s.setStatus(statusPending, "")
+		fmt.Println(s.Dir)
+		return errInterrupted
+	}
 
 	if err := finalizeSession(a.ctx, s, parts, m, progress); err != nil {
 		return err
