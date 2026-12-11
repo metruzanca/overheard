@@ -18,6 +18,13 @@ const (
 	watcherPath = dbus.ObjectPath("/StatusNotifierWatcher")
 )
 
+// The tray icons ship with the app in the hicolor theme. The symbolic one is
+// recoloured by the shell; the recording one keeps its own red.
+const (
+	idleIconName      = "io.github.metruzanca.Overheard-symbolic"
+	recordingIconName = "io.github.metruzanca.Overheard-recording"
+)
+
 // tray is a StatusNotifierItem backed by a DBusMenu. GNOME Shell shows it in
 // the top bar through the AppIndicator extension.
 type tray struct {
@@ -115,7 +122,7 @@ func (t *tray) export() error {
 		return fmt.Errorf("export menu: %w", err)
 	}
 
-	icon := "audio-input-microphone-symbolic"
+	icon := idleIconName
 	itemProps := prop.Map{
 		sniInterface: {
 			"Category":            {Value: "ApplicationStatus"},
@@ -238,13 +245,11 @@ func (t *tray) setRecording(recording bool, elapsed string) {
 	rev := t.revision
 	t.mu.Unlock()
 
-	icon := "audio-input-microphone-symbolic"
+	icon := idleIconName
 	subtitle := "Click to show the window"
-	pixmaps := []iconPixmap{}
 	if recording {
-		icon = "media-record-symbolic"
+		icon = recordingIconName
 		subtitle = "Recording " + elapsed
-		pixmaps = recordingIconPixmaps
 	}
 
 	// The icon only changes when recording starts or stops. The elapsed
@@ -253,14 +258,14 @@ func (t *tray) setRecording(recording bool, elapsed string) {
 		if err := t.props.Set(sniInterface, "IconName", dbus.MakeVariant(icon)); err != nil {
 			logf("tray: update IconName: %v", err)
 		}
-		if err := t.props.Set(sniInterface, "IconPixmap", dbus.MakeVariant(pixmaps)); err != nil {
+		if err := t.props.Set(sniInterface, "IconPixmap", dbus.MakeVariant([]iconPixmap{})); err != nil {
 			logf("tray: update IconPixmap: %v", err)
 		}
 	}
 	if t.props != nil {
 		if err := t.props.Set(sniInterface, "ToolTip", dbus.MakeVariant(toolTip{
 			IconName:   icon,
-			IconPixmap: pixmaps,
+			IconPixmap: []iconPixmap{},
 			Title:      "Overheard",
 			Subtitle:   subtitle,
 		})); err != nil {
@@ -269,7 +274,7 @@ func (t *tray) setRecording(recording bool, elapsed string) {
 	}
 	if t.conn != nil {
 		if stateChanged {
-			if err := t.conn.Emit(sniPath, sniInterface+".NewIcon", icon, pixmaps); err != nil {
+			if err := t.conn.Emit(sniPath, sniInterface+".NewIcon", icon, []iconPixmap{}); err != nil {
 				logf("tray: emit NewIcon: %v", err)
 			}
 		}

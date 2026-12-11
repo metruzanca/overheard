@@ -375,37 +375,6 @@ func TestDeleteSession(t *testing.T) {
 	}
 }
 
-func TestRecordingIconPixmaps(t *testing.T) {
-	if len(recordingIconPixmaps) == 0 {
-		t.Fatal("no recording pixmaps generated")
-	}
-	var dot *iconPixmap
-	for i := range recordingIconPixmaps {
-		if recordingIconPixmaps[i].Width == 22 {
-			dot = &recordingIconPixmaps[i]
-		}
-	}
-	if dot == nil {
-		t.Fatal("missing 22px pixmap")
-	}
-	if dot.Height != 22 {
-		t.Errorf("height = %d", dot.Height)
-	}
-	if len(dot.Data) != 22*22*4 {
-		t.Fatalf("data length = %d, want %d", len(dot.Data), 22*22*4)
-	}
-	center := ((22/2)*22 + 22/2) * 4
-	if dot.Data[center] != 255 {
-		t.Errorf("center alpha = %d, want 255", dot.Data[center])
-	}
-	if dot.Data[center+1] < 180 || dot.Data[center+2] > 80 || dot.Data[center+3] > 80 {
-		t.Errorf("center is not red: %v", dot.Data[center:center+4])
-	}
-	if dot.Data[0] != 0 {
-		t.Errorf("corner alpha = %d, want 0", dot.Data[0])
-	}
-}
-
 func TestLoadSessionsMarksInterruptedRecording(t *testing.T) {
 	root := t.TempDir()
 	stale, err := createSession(root)
