@@ -9,8 +9,13 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build bundle and repository
+    needs: check
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
