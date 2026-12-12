@@ -25,7 +25,9 @@ ln -sf "$(command -v io.github.metruzanca.Overheard)" ~/.local/bin/overheard
 
 Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Startup in the main menu starts the tray daemon at login. Closing the window exits the UI process; the tray icon keeps the daemon and any recording alive, and reopening it from the tray starts a fresh window. While recording, the tray icon switches from the speech bubble to the same bubble in red. The menu item becomes Stop Recording and the elapsed time is shown in the menu.
 
-Quitting during a recording opens a confirmation with three choices: cancel, save the audio for later transcription, or discard the recording entirely.
+Quitting from the tray while recording saves the audio for later transcription. Closing the window does not touch the recording; the daemon keeps it running.
+
+The Settings page pins a microphone and a system output. Automatic follows the desktop defaults; a chosen device takes effect from the next part, even mid-recording. Monitor sources are hidden from the microphone list because they are system audio.
 
 In the Sessions page, select a session to read it and play it back. The same pane can open its folder, retry an unfinished transcription, or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted.
 

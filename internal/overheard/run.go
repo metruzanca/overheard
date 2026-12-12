@@ -117,6 +117,7 @@ func RunGUI(sessionsDir, modelsDir string, hidden bool) {
 			if st, err := client.Status(); err == nil {
 				u.applyStatus(st)
 			}
+			u.refreshSettingsPage()
 
 			self := u
 			var onClose func(gtk.Window) bool
@@ -140,6 +141,8 @@ func RunGUI(sessionsDir, modelsDir string, hidden bool) {
 		if err != nil {
 			return got, err
 		}
+		// Reload first so a device change written by the daemon is kept.
+		currentSettings = loadSettings()
 		currentSettings.OpenOnStartup = got
 		if err := currentSettings.save(); err != nil {
 			logf("autostart: save settings: %v", err)

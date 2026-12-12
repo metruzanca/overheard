@@ -172,7 +172,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatal("fresh settings should start disabled")
 	}
 
-	want := settings{OpenOnStartup: true}
+	want := settings{OpenOnStartup: true, MicSource: "mic-usb", SystemSink: "speakers"}
 	if err := want.save(); err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ package overheard
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,14 @@ type ui struct {
 	retry     *gtk.Button
 	delete    *gtk.Button
 
+	micRow      *adw.ComboRow
+	systemRow   *adw.ComboRow
+	micDevices  []deviceInfo
+	sinkDevices []deviceInfo
+	micSel      uint32
+	systemSel   uint32
+	syncingDev  bool
+
 	keep       []any
 	selected   *sessionSummary
 	mediaDir   string
@@ -72,6 +81,7 @@ func buildUI(client *rpcClient, sessionsDir string, gapp *adw.Application) *ui {
 	u.stack = stack
 	stack.AddTitledWithIcon(u.buildRecordPage(), "record", "Record", "audio-input-microphone-symbolic")
 	stack.AddTitledWithIcon(&u.buildSessionsPage().Widget, "sessions", "Sessions", "document-open-recent-symbolic")
+	stack.AddTitledWithIcon(u.buildSettingsPage(), "settings", "Settings", "emblem-system-symbolic")
 
 	switcher := adw.NewViewSwitcher()
 	switcher.SetStack(stack)
@@ -193,17 +203,20 @@ func (u *ui) releaseMedia() {
 // onPageChanged releases the player when the Sessions page is left and
 // rebuilds it for the current selection when the page comes back.
 func (u *ui) onPageChanged(name string) {
-	if name != "sessions" {
-		u.releaseMedia()
-		// Drop the transcript text with the page. It is re-rendered from disk
-		// when the selection comes back.
-		u.buffer.SetText("", -1)
-		u.renderedID = ""
-		u.renderedSt = ""
+	if name == "sessions" {
+		if u.selected != nil {
+			u.showDetail(*u.selected)
+		}
 		return
 	}
-	if u.selected != nil {
-		u.showDetail(*u.selected)
+	u.releaseMedia()
+	// Drop the transcript text with the page. It is re-rendered from disk
+	// when the selection comes back.
+	u.buffer.SetText("", -1)
+	u.renderedID = ""
+	u.renderedSt = ""
+	if name == "settings" {
+		u.refreshSettingsPage()
 	}
 }
 
@@ -372,6 +385,129 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 
 	box.Append(&detail.Widget)
 	return box
+}
+
+func (u *ui) buildSettingsPage() *gtk.Widget {
+	page := adw.NewPreferencesPage()
+
+	group := adw.NewPreferencesGroup()
+	group.SetTitle("Audio devices")
+	group.SetDescription("Automatic follows the desktop defaults and keeps following changes. A chosen device applies to the current recording from the next part.")
+
+	u.micRow = adw.NewComboRow()
+	u.micRow.SetTitle("Microphone")
+	var onMic func(gobject.Object, uintptr)
+	onMic = func(gobject.Object, uintptr) { u.deviceChanged(originMic) }
+	u.micRow.ConnectNotify(&onMic)
+	u.keep = append(u.keep, &onMic)
+	group.Add(&u.micRow.Widget)
+
+	u.systemRow = adw.NewComboRow()
+	u.systemRow.SetTitle("System audio")
+	var onSystem func(gobject.Object, uintptr)
+	onSystem = func(gobject.Object, uintptr) { u.deviceChanged(originSystem) }
+	u.systemRow.ConnectNotify(&onSystem)
+	u.keep = append(u.keep, &onSystem)
+	group.Add(&u.systemRow.Widget)
+
+	page.Add(group)
+	return &page.Widget
+}
+
+func (u *ui) refreshSettingsPage() {
+	if u.micRow == nil {
+		return
+	}
+	dl, err := u.client.Devices()
+	if err != nil {
+		u.showError("could not list audio devices: " + err.Error())
+		return
+	}
+	st, err := u.client.Settings()
+	if err != nil {
+		u.showError("could not read settings: " + err.Error())
+		return
+	}
+
+	u.micDevices = make([]deviceInfo, 0, len(dl.Sources))
+	for _, d := range dl.Sources {
+		if !d.Monitor {
+			u.micDevices = append(u.micDevices, d)
+		}
+	}
+	u.sinkDevices = dl.Sinks
+
+	u.syncingDev = true
+	u.micSel = u.fillDeviceCombo(u.micRow, u.micDevices, st.MicSource, dl.DefaultSource)
+	u.systemSel = u.fillDeviceCombo(u.systemRow, u.sinkDevices, st.SystemSink, dl.DefaultSink)
+	u.syncingDev = false
+}
+
+// fillDeviceCombo rebuilds one combo. Index 0 is Automatic; the rest map to
+// devices. It returns the selected index.
+func (u *ui) fillDeviceCombo(row *adw.ComboRow, devices []deviceInfo, selected, defaultName string) uint32 {
+	labels := make([]string, 0, len(devices)+1)
+	labels = append(labels, "Automatic")
+	seen := map[string]int{"Automatic": 1}
+	for _, d := range devices {
+		label := d.Description
+		if seen[label] > 0 && label != "" {
+			label = fmt.Sprintf("%s (%s)", label, d.Name)
+		}
+		seen[label]++
+		labels = append(labels, label)
+	}
+
+	model := gtk.NewStringList(labels)
+	row.SetModel(model)
+	model.Unref()
+
+	idx := uint32(0)
+	if selected != "" {
+		for i, d := range devices {
+			if d.Name == selected {
+				idx = uint32(i + 1)
+				break
+			}
+		}
+	}
+	if selected != "" && idx == 0 {
+		row.SetSubtitle("Saved device is missing, using " + prettyDeviceName(defaultName))
+	} else {
+		row.SetSubtitle("Default: " + prettyDeviceName(defaultName))
+	}
+	row.SetSelected(idx)
+	return idx
+}
+
+func (u *ui) deviceChanged(origin string) {
+	if u.syncingDev || u.micRow == nil || u.systemRow == nil {
+		return
+	}
+	micIdx, systemIdx := u.micRow.GetSelected(), u.systemRow.GetSelected()
+	if origin == originMic && micIdx == u.micSel {
+		return
+	}
+	if origin == originSystem && systemIdx == u.systemSel {
+		return
+	}
+	u.micSel, u.systemSel = micIdx, systemIdx
+	mic, system := u.selectedDevices()
+	go func() {
+		if err := u.client.SetDevices(mic, system); err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+		}
+	}()
+}
+
+func (u *ui) selectedDevices() (mic, system string) {
+	if idx := u.micRow.GetSelected(); idx > 0 && int(idx) <= len(u.micDevices) {
+		mic = u.micDevices[idx-1].Name
+	}
+	if idx := u.systemRow.GetSelected(); idx > 0 && int(idx) <= len(u.sinkDevices) {
+		system = u.sinkDevices[idx-1].Name
+	}
+	return mic, system
 }
 
 func deviceRow(parent *gtk.Box, icon, caption string) *gtk.Label {

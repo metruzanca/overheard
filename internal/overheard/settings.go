@@ -8,7 +8,9 @@ import (
 
 // settings is the small amount of state that must survive between runs.
 type settings struct {
-	OpenOnStartup bool `json:"open_on_startup"`
+	OpenOnStartup bool   `json:"open_on_startup"`
+	MicSource     string `json:"mic_source,omitempty"`
+	SystemSink    string `json:"system_sink,omitempty"`
 }
 
 func settingsPath() (string, error) {

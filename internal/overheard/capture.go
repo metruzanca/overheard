@@ -123,6 +123,9 @@ type recorder struct {
 	// newPartCmd builds the capture process for a device. It is a field so
 	// tests can substitute a short-lived process for parec.
 	newPartCmd func(ctx context.Context, dev audioDevice) *exec.Cmd
+	// resolve returns the devices to capture. The App points it at the saved
+	// device settings so a change rotates a part on the next poll.
+	resolve func(ctx context.Context) (mic, system audioDevice, err error)
 
 	mu      sync.Mutex
 	current map[string]*part
@@ -147,6 +150,7 @@ func newRecorder(s *session) *recorder {
 		current:    make(map[string]*part),
 		stopped:    make(chan struct{}),
 		newPartCmd: parecCommand,
+		resolve:    resolveDefaults,
 	}
 }
 
@@ -155,7 +159,7 @@ func (r *recorder) start(ctx context.Context) error {
 	if out, err := exec.CommandContext(ctx, "pactl", "info").CombinedOutput(); err != nil {
 		return fmt.Errorf("PulseAudio is not reachable: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	mic, sink, err := resolveDefaults(ctx)
+	mic, sink, err := r.resolve(ctx)
 	if err != nil {
 		return err
 	}
@@ -290,10 +294,10 @@ func (r *recorder) pollDefaults(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		mic, sink, err := resolveDefaults(ctx)
+		mic, sink, err := r.resolve(ctx)
 		if err != nil {
 			// A transient failure must not kill a recording.
-			logf("capture: could not resolve defaults: %v", err)
+			logf("capture: could not resolve devices: %v", err)
 			continue
 		}
 		r.maybeRotate(ctx, "mic", mic)

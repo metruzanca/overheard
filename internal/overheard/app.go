@@ -49,6 +49,7 @@ type App struct {
 	lastErr  string
 	mic      DeviceStatus
 	system   DeviceStatus
+	cfg      settings
 
 	shutdownOnce sync.Once
 }
@@ -61,7 +62,34 @@ func New(sessionsDir, modelsDir string) *App {
 // a SIGTERM handler, stops capture and any running process.
 func NewWithContext(ctx context.Context, sessionsDir, modelsDir string) *App {
 	ctx, cancel := context.WithCancel(ctx)
-	return &App{sessionsDir: sessionsDir, modelsDir: modelsDir, ctx: ctx, cancel: cancel}
+	return &App{
+		sessionsDir: sessionsDir,
+		modelsDir:   modelsDir,
+		ctx:         ctx,
+		cancel:      cancel,
+		cfg:         loadSettings(),
+	}
+}
+
+func (a *App) settingsSnapshot() settings {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg
+}
+
+// setDevices stores the device choices. It takes effect on the next poll, so
+// a running recording rotates to the new device on its own.
+func (a *App) setDevices(mic, system string) error {
+	a.mu.Lock()
+	a.cfg.MicSource = mic
+	a.cfg.SystemSink = system
+	cfg := a.cfg
+	a.mu.Unlock()
+	return cfg.save()
+}
+
+func (a *App) resolveTargets(ctx context.Context) (mic, system audioDevice, err error) {
+	return resolveTargets(ctx, a.settingsSnapshot())
 }
 
 // Status returns a consistent snapshot of the app.
@@ -116,7 +144,7 @@ func (a *App) start() {
 	a.message = "Preparing"
 	a.mu.Unlock()
 
-	if mic, sink, err := resolveDefaults(a.ctx); err == nil {
+	if mic, sink, err := a.resolveTargets(a.ctx); err == nil {
 		micSt := DeviceStatus{Name: mic.Name, Muted: deviceMuted(a.ctx, mic)}
 		sysSt := DeviceStatus{Name: sink.Name, Muted: deviceMuted(a.ctx, sink)}
 		a.mu.Lock()
@@ -139,6 +167,7 @@ func (a *App) start() {
 	}
 
 	r := newRecorder(s)
+	r.resolve = a.resolveTargets
 	r.onDevices = func(origin string, dev audioDevice) {
 		st := DeviceStatus{Name: dev.Name, Muted: deviceMuted(a.ctx, dev)}
 		a.mu.Lock()

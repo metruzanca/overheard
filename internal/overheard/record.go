@@ -31,6 +31,7 @@ func (a *App) Record(d time.Duration) error {
 		return err
 	}
 	r := newRecorder(s)
+	r.resolve = a.resolveTargets
 	if err := r.start(a.ctx); err != nil {
 		s.setStatus(statusFailed, err.Error())
 		return err

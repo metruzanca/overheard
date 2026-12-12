@@ -59,6 +59,33 @@ func (s *rpcServer) CanDelete(dir string) (bool, string, *dbus.Error) {
 	return ok, why, nil
 }
 
+func (s *rpcServer) Devices() (string, *dbus.Error) {
+	dl, err := listDevices(s.app.ctx)
+	if err != nil {
+		return "", dbus.MakeFailedError(err)
+	}
+	raw, err := json.Marshal(dl)
+	if err != nil {
+		return "", dbus.MakeFailedError(err)
+	}
+	return string(raw), nil
+}
+
+func (s *rpcServer) Settings() (string, *dbus.Error) {
+	raw, err := json.Marshal(s.app.settingsSnapshot())
+	if err != nil {
+		return "", dbus.MakeFailedError(err)
+	}
+	return string(raw), nil
+}
+
+func (s *rpcServer) SetDevices(mic, system string) *dbus.Error {
+	if err := s.app.setDevices(mic, system); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
 func (s *rpcServer) Quit() *dbus.Error {
 	// Answer the call first; shutting the recorder down can take a moment.
 	go func() {
@@ -137,6 +164,34 @@ func (c *rpcClient) CanDelete(dir string) (bool, string, error) {
 		return false, "", err
 	}
 	return ok, why, nil
+}
+
+func (c *rpcClient) Devices() (deviceList, error) {
+	var raw string
+	if err := c.obj.Call(daemonIface+".Devices", 0).Store(&raw); err != nil {
+		return deviceList{}, err
+	}
+	var dl deviceList
+	if err := json.Unmarshal([]byte(raw), &dl); err != nil {
+		return deviceList{}, err
+	}
+	return dl, nil
+}
+
+func (c *rpcClient) Settings() (settings, error) {
+	var raw string
+	if err := c.obj.Call(daemonIface+".Settings", 0).Store(&raw); err != nil {
+		return settings{}, err
+	}
+	var s settings
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		return settings{}, err
+	}
+	return s, nil
+}
+
+func (c *rpcClient) SetDevices(mic, system string) error {
+	return c.obj.Call(daemonIface+".SetDevices", 0, mic, system).Err
 }
 
 func (c *rpcClient) Quit() error {
