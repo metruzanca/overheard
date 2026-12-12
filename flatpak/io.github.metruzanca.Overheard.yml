@@ -51,6 +51,7 @@ modules:
       - install -Dm644 data/icons/io.github.metruzanca.Overheard.svg /app/share/icons/hicolor/scalable/apps/io.github.metruzanca.Overheard.svg
       - install -Dm644 data/icons/io.github.metruzanca.Overheard-symbolic.svg /app/share/icons/hicolor/scalable/apps/io.github.metruzanca.Overheard-symbolic.svg
       - install -Dm644 data/icons/io.github.metruzanca.Overheard-recording.svg /app/share/icons/hicolor/scalable/apps/io.github.metruzanca.Overheard-recording.svg
+      - install -Dm644 data/icons/io.github.metruzanca.Overheard-white.svg /app/share/icons/hicolor/scalable/apps/io.github.metruzanca.Overheard-white.svg
     sources:
       - type: file
         url: https://go.dev/dl/go1.27.3.linux-amd64.tar.gz

@@ -18,10 +18,11 @@ const (
 	watcherPath = dbus.ObjectPath("/StatusNotifierWatcher")
 )
 
-// The tray icons ship with the app in the hicolor theme. The symbolic one is
-// recoloured by the shell; the recording one keeps its own red.
+// The tray icons ship with the app in the hicolor theme. Both use the same
+// bubble; idle is white and recording is red. They are deliberately not
+// "-symbolic", because the panel renders symbolic icons smaller.
 const (
-	idleIconName      = "io.github.metruzanca.Overheard-symbolic"
+	idleIconName      = "io.github.metruzanca.Overheard-white"
 	recordingIconName = "io.github.metruzanca.Overheard-recording"
 )
 
