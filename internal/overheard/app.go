@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // DeviceStatus is the device a recorder part is using.
@@ -28,6 +29,7 @@ type Status struct {
 	Mic       DeviceStatus `json:"mic"`
 	System    DeviceStatus `json:"system"`
 	Model     string       `json:"model"`
+	Tray      bool         `json:"tray"`
 }
 
 // App owns everything that outlives a single window: the model, the current
@@ -64,6 +66,7 @@ type App struct {
 	diarDlState  modelDownloadState
 
 	shutdownOnce sync.Once
+	trayUp       atomic.Bool
 }
 
 func New(sessionsDir, modelsDir string) *App {
@@ -177,6 +180,7 @@ func (a *App) Status() Status {
 		Mic:      a.mic,
 		System:   a.system,
 		Model:    model,
+		Tray:     a.trayUp.Load(),
 	}
 	if a.rec != nil {
 		st.Recording = true

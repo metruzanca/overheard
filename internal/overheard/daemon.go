@@ -4,6 +4,7 @@ package overheard
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -54,20 +55,20 @@ func (a *App) RunDaemon() {
 		log.Fatalf("export daemon: %v", err)
 	}
 
-	t, err := startTray(
-		launchUI,
-		func() { go a.toggle() },
-		func() {
+	tr := &trayRunner{
+		app:    a,
+		quit:   quit,
+		onShow: launchUI,
+		onToggle: func() {
+			go a.toggle()
+		},
+		onQuit: func() {
 			a.shutdown()
 			stop()
 		},
-	)
-	if err != nil {
-		log.Printf("tray icon unavailable: %v", err)
-	} else {
-		defer t.Close()
-		go trayTicker(t, a, quit)
 	}
+	tr.start()
+	defer tr.close()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -80,6 +81,79 @@ func (a *App) RunDaemon() {
 	<-quit
 	a.shutdown()
 	logf("daemon stopped")
+}
+
+// trayRetryEvery is how often a daemon without a tray item asks the bus
+// again. Desktops that start their panel after session autostart need this,
+// and tray-less desktops simply keep failing quietly.
+const trayRetryEvery = 10 * time.Second
+
+// trayRunner owns the tray item for the daemon's lifetime. Registration can
+// fail because the desktop has no StatusNotifier host yet, so it retries in
+// the background instead of leaving the session without a tray icon.
+type trayRunner struct {
+	app      *App
+	quit     <-chan struct{}
+	onShow   func()
+	onToggle func()
+	onQuit   func()
+
+	mu     sync.Mutex
+	t      *tray
+	closed bool
+}
+
+func (r *trayRunner) start() {
+	if _, err := r.register(); err != nil {
+		logf("tray icon unavailable: %v; retrying every %s", err, trayRetryEvery)
+		go r.retry()
+	}
+}
+
+func (r *trayRunner) retry() {
+	tick := time.NewTicker(trayRetryEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.quit:
+			return
+		case <-tick.C:
+			if _, err := r.register(); err == nil {
+				return
+			}
+		}
+	}
+}
+
+func (r *trayRunner) register() (*tray, error) {
+	t, err := startTray(r.onShow, r.onToggle, r.onQuit)
+	if err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		t.Close()
+		return nil, errors.New("tray already closed")
+	}
+	r.t = t
+	r.mu.Unlock()
+
+	r.app.trayUp.Store(true)
+	logf("tray icon registered")
+	go trayTicker(t, r.app, r.quit)
+	return t, nil
+}
+
+func (r *trayRunner) close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	if r.t != nil {
+		r.t.Close()
+		r.t = nil
+	}
 }
 
 func trayTicker(t *tray, a *App, quit <-chan struct{}) {

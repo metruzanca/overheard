@@ -31,6 +31,7 @@ type ui struct {
 	micLabel     *gtk.Label
 	systemLabel  *gtk.Label
 	recordModel  *gtk.Label
+	trayHint     *gtk.Label
 	toggleButton *gtk.Button
 	progress     *gtk.ProgressBar
 	progressText *gtk.Label
@@ -80,21 +81,22 @@ type ui struct {
 	lastModelDownload bool
 	syncingModel      bool
 
-	keep       []any
-	selected   *sessionSummary
-	mediaDir   string
-	page       string
-	renderedID string
-	renderedSt string
-	recording  bool
-	busy       bool
-	lastError  string
-	statusErr  bool
-	ticks      int
-	restoring  bool
-	hasError   bool
-	timer      uint32
-	dead       atomic.Bool
+	keep          []any
+	selected      *sessionSummary
+	mediaDir      string
+	page          string
+	renderedID    string
+	renderedSt    string
+	recording     bool
+	busy          bool
+	trayAvailable bool
+	lastError     string
+	statusErr     bool
+	ticks         int
+	restoring     bool
+	hasError      bool
+	timer         uint32
+	dead          atomic.Bool
 }
 
 func buildUI(client *rpcClient, sessionsDir string, gapp *adw.Application) *ui {
@@ -276,6 +278,16 @@ func (u *ui) buildRecordPage() *gtk.Widget {
 	u.recordModel.AddCssClass("caption")
 	u.recordModel.AddCssClass("dim-label")
 	page.Append(&u.recordModel.Widget)
+
+	// Deferring to the tray only works when the desktop has one. Say so when
+	// it does not, because closing the window will then stop the recorder.
+	u.trayHint = gtk.NewLabel("No tray icon on this desktop, so closing this window stops the recorder.")
+	u.trayHint.AddCssClass("caption")
+	u.trayHint.AddCssClass("dim-label")
+	u.trayHint.SetWrap(true)
+	u.trayHint.SetJustify(gtk.JustifyCenterValue)
+	u.trayHint.SetVisible(false)
+	page.Append(&u.trayHint.Widget)
 
 	u.toggleButton = gtk.NewButtonWithLabel("Start recording")
 	u.toggleButton.AddCssClass("suggested-action")
@@ -1025,6 +1037,10 @@ func (u *ui) tick() {
 // applyStatus mirrors the daemon state into the widgets. It runs on the main
 // loop, so it touches widgets directly.
 func (u *ui) applyStatus(st Status) {
+	if st.Tray != u.trayAvailable {
+		u.trayAvailable = st.Tray
+		u.trayHint.SetVisible(!st.Tray)
+	}
 	if st.Model != "" {
 		name := st.Model
 		if m, ok := modelByID(st.Model); ok {

@@ -18,12 +18,15 @@ const (
 	watcherPath = dbus.ObjectPath("/StatusNotifierWatcher")
 )
 
-// The tray icons ship with the app in the hicolor theme. Both use the same
-// bubble; idle is white and recording is red. They are deliberately not
-// "-symbolic", because the panel renders symbolic icons smaller.
+// The tray icons ship with the app in the hicolor theme. All use the same
+// bubble; idle is white or symbolic and recording is red. GNOME gets the
+// white icon because its top bar stays dark and renders symbolic icons
+// smaller. Other desktops get the symbolic icon, which the panel recolors:
+// a white icon disappears on a light Plasma or XFCE panel.
 const (
-	idleIconName      = "io.github.metruzanca.Overheard-white"
-	recordingIconName = "io.github.metruzanca.Overheard-recording"
+	idleIconName         = "io.github.metruzanca.Overheard-white"
+	idleSymbolicIconName = "io.github.metruzanca.Overheard-symbolic"
+	recordingIconName    = "io.github.metruzanca.Overheard-recording"
 )
 
 // tray is a StatusNotifierItem backed by a DBusMenu. GNOME Shell shows it in
@@ -123,7 +126,7 @@ func (t *tray) export() error {
 		return fmt.Errorf("export menu: %w", err)
 	}
 
-	icon := idleIconName
+	icon := idleTrayIcon()
 	itemProps := prop.Map{
 		sniInterface: {
 			"Category":            {Value: "ApplicationStatus"},
@@ -246,7 +249,7 @@ func (t *tray) setRecording(recording bool, elapsed string) {
 	rev := t.revision
 	t.mu.Unlock()
 
-	icon := idleIconName
+	icon := idleTrayIcon()
 	subtitle := "Click to show the window"
 	if recording {
 		icon = recordingIconName

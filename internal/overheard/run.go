@@ -122,6 +122,12 @@ func RunGUI(sessionsDir, modelsDir string, hidden bool) {
 			self := u
 			var onClose func(gtk.Window) bool
 			onClose = func(gtk.Window) bool {
+				// Without a tray item there is nothing to bring the window
+				// back to, so the recorder should not outlive it. Quitting
+				// saves any audio first.
+				if !self.trayAvailable {
+					_ = client.Quit()
+				}
 				gapp.Quit()
 				return true
 			}
