@@ -1,6 +1,7 @@
 package overheard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,14 +27,10 @@ type sherpaResult struct {
 	Tokens     []string  `json:"tokens"`
 }
 
-// transcribeTrack decodes one 16 kHz mono WAV and returns timestamped
-// segments. Parakeet does not produce sentence boundaries, so tokens are
-// grouped by pauses and terminal punctuation.
-func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int) ([]segment, error) {
-	if threads <= 0 {
-		threads = modelThreads
-	}
-	cmd := exec.CommandContext(ctx, "sherpa-onnx-offline",
+// sherpaCmd builds the decoder process. It is a variable so tests can
+// substitute a stub for the real CLI.
+var sherpaCmd = func(ctx context.Context, m modelSet, wav string, threads int) *exec.Cmd {
+	return exec.CommandContext(ctx, "sherpa-onnx-offline",
 		"--encoder="+m.Encoder,
 		"--decoder="+m.Decoder,
 		"--joiner="+m.Joiner,
@@ -42,14 +39,31 @@ func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int) (
 		"--num-threads="+fmt.Sprint(threads),
 		wav,
 	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("sherpa-onnx: %w: %s", err, strings.TrimSpace(string(out)))
+}
+
+// transcribeTrack decodes one 16 kHz mono WAV and returns timestamped
+// segments. Parakeet does not produce sentence boundaries, so tokens are
+// grouped by pauses and terminal punctuation.
+func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int) ([]segment, error) {
+	if threads <= 0 {
+		threads = modelThreads
+	}
+	cmd := sherpaCmd(ctx, m, wav, threads)
+
+	// sherpa-onnx writes the JSON result to stdout and its config and timing
+	// chatter to stderr. Keep the streams apart: merging them into one pipe
+	// lets stderr land in the middle of the JSON once the result outgrows a
+	// single pipe write, which corrupts it.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, withCommandOutput(fmt.Errorf("sherpa-onnx: %w", err), stderr.String())
 	}
 
 	var result sherpaResult
 	found := false
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(stdout.String(), "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "{") {
 			continue
@@ -62,10 +76,23 @@ func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int) (
 		found = true
 	}
 	if !found {
-		return nil, fmt.Errorf("sherpa-onnx produced no recognisable result")
+		return nil, withCommandOutput(fmt.Errorf("sherpa-onnx produced no recognisable result"), stderr.String())
 	}
-	_ = result.Text
 	return segmentsFromTokens(result.Tokens, result.Timestamps), nil
+}
+
+// withCommandOutput appends the tail of a process's stderr so a failure can
+// explain itself without flooding the UI with the whole config dump.
+func withCommandOutput(err error, out string) error {
+	out = strings.TrimSpace(out)
+	const maxTail = 600
+	if len(out) > maxTail {
+		out = "..." + out[len(out)-maxTail:]
+	}
+	if out == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, out)
 }
 
 const (
