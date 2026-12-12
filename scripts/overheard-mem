@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Report how much memory Overheard is using right now.
+set -u
+
+usage() {
+	cat <<'EOF'
+Usage: overheard-mem [options]
+
+Snapshot the resident memory of a running Overheard process and its children
+(parec during a recording).
+
+Options:
+  -i, --interval SECS   keep sampling every SECS seconds until Ctrl-C
+  -p, --pid PID         inspect this PID instead of searching by name
+  -j, --json            machine-readable output
+  -h, --help            show this help
+
+Sizes are MiB. PSS is the number to trust: it splits pages shared with other
+processes instead of counting them in full like RSS does.
+EOF
+}
+
+interval=0
+json=0
+roots=()
+
+while (($#)); do
+	case $1 in
+	-i | --interval)
+		interval=${2:?--interval needs a value}
+		shift 2
+		;;
+	-p | --pid)
+		roots+=("${2:?--pid needs a value}")
+		shift 2
+		;;
+	-j | --json)
+		json=1
+		shift
+		;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "unknown option: $1" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+if ((${#roots[@]} == 0)); then
+	mapfile -t roots < <(pgrep -x overheard || true)
+fi
+if ((${#roots[@]} == 0)); then
+	echo "overheard is not running" >&2
+	exit 1
+fi
+
+# field PID KEY prints one smaps_rollup value in kB.
+field() {
+	local pid=$1 key=${2%:} file=/proc/$pid/smaps_rollup value
+	if [[ -r $file ]]; then
+		value=$(awk -v k="$key:" '$1 == k { print $2; exit }' "$file")
+	else
+		# Older kernels have no smaps_rollup; sum the per-mapping entries.
+		value=$(awk -v k="$key:" '$1 == k { s += $2 } END { print s + 0 }' "/proc/$pid/smaps" 2>/dev/null)
+	fi
+	[[ -n $value ]] || return 1
+	printf '%s\n' "$value"
+}
+
+# collect PID appends PID and its descendants, skipping anything seen before.
+declare -A seen=()
+pids=()
+collect() {
+	local pid=$1 child
+	[[ -d /proc/$pid ]] || return
+	[[ -n ${seen[$pid]:-} ]] && return
+	seen[$pid]=1
+	pids+=("$pid")
+	for child in $(pgrep -P "$pid" 2>/dev/null); do
+		collect "$child"
+	done
+}
+
+sample() {
+	local now pid comm rss pss anon file swap
+	local t_rss=0 t_pss=0 t_anon=0 t_file=0 t_swap=0
+
+	pids=()
+	seen=()
+	for pid in "${roots[@]}"; do
+		collect "$pid"
+	done
+
+	now=$(date '+%Y-%m-%d %H:%M:%S')
+
+	if ((${#pids[@]} == 0)); then
+		if ((json)); then
+			printf '{"time":"%s","processes":[],"total":{"rss_mb":0.0,"pss_mb":0.0,"anon_mb":0.0,"file_mb":0.0,"swap_mb":0.0}}\n' "$now"
+		else
+			printf 'No matching process at %s\n' "$now" >&2
+		fi
+		return 1
+	fi
+
+	if ((json)); then
+		local first=1
+		printf '{"time":"%s","processes":[' "$now"
+		for pid in "${pids[@]}"; do
+			comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
+			rss=$(field "$pid" Rss) || continue
+			pss=$(field "$pid" Pss) || continue
+			anon=$(field "$pid" Pss_Anon) || continue
+			file=$(field "$pid" Pss_File) || continue
+			swap=$(field "$pid" Swap) || continue
+			t_rss=$((t_rss + rss))
+			t_pss=$((t_pss + pss))
+			t_anon=$((t_anon + anon))
+			t_file=$((t_file + file))
+			t_swap=$((t_swap + swap))
+			((first)) || printf ','
+			first=0
+			printf '{"pid":%d,"name":"%s","rss_mb":%.1f,"pss_mb":%.1f,"anon_mb":%.1f,"file_mb":%.1f,"swap_mb":%.1f}' \
+				"$pid" "$comm" \
+				"$(awk -v v="$rss" 'BEGIN{print v/1024}')" \
+				"$(awk -v v="$pss" 'BEGIN{print v/1024}')" \
+				"$(awk -v v="$anon" 'BEGIN{print v/1024}')" \
+				"$(awk -v v="$file" 'BEGIN{print v/1024}')" \
+				"$(awk -v v="$swap" 'BEGIN{print v/1024}')"
+		done
+		printf '],"total":{"rss_mb":%.1f,"pss_mb":%.1f,"anon_mb":%.1f,"file_mb":%.1f,"swap_mb":%.1f}}\n' \
+			"$(awk -v v="$t_rss" 'BEGIN{print v/1024}')" \
+			"$(awk -v v="$t_pss" 'BEGIN{print v/1024}')" \
+			"$(awk -v v="$t_anon" 'BEGIN{print v/1024}')" \
+			"$(awk -v v="$t_file" 'BEGIN{print v/1024}')" \
+			"$(awk -v v="$t_swap" 'BEGIN{print v/1024}')"
+		return
+	fi
+
+	printf 'Overheard memory at %s\n\n' "$now"
+	printf '%-8s %-16s %8s %8s %8s %8s %8s\n' PID PROCESS RSS PSS ANON FILE SWAP
+	for pid in "${pids[@]}"; do
+		comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
+		rss=$(field "$pid" Rss) || continue
+		pss=$(field "$pid" Pss) || continue
+		anon=$(field "$pid" Pss_Anon) || continue
+		file=$(field "$pid" Pss_File) || continue
+		swap=$(field "$pid" Swap) || continue
+		t_rss=$((t_rss + rss))
+		t_pss=$((t_pss + pss))
+		t_anon=$((t_anon + anon))
+		t_file=$((t_file + file))
+		t_swap=$((t_swap + swap))
+		printf '%-8s %-16s %8.1f %8.1f %8.1f %8.1f %8.1f\n' \
+			"$pid" "$comm" \
+			"$(awk -v v="$rss" 'BEGIN{print v/1024}')" \
+			"$(awk -v v="$pss" 'BEGIN{print v/1024}')" \
+			"$(awk -v v="$anon" 'BEGIN{print v/1024}')" \
+			"$(awk -v v="$file" 'BEGIN{print v/1024}')" \
+			"$(awk -v v="$swap" 'BEGIN{print v/1024}')"
+	done
+	printf '%-25s %8.1f %8.1f %8.1f %8.1f %8.1f\n' TOTAL \
+		"$(awk -v v="$t_rss" 'BEGIN{print v/1024}')" \
+		"$(awk -v v="$t_pss" 'BEGIN{print v/1024}')" \
+		"$(awk -v v="$t_anon" 'BEGIN{print v/1024}')" \
+		"$(awk -v v="$t_file" 'BEGIN{print v/1024}')" \
+		"$(awk -v v="$t_swap" 'BEGIN{print v/1024}')"
+}
+
+if ((interval > 0)); then
+	while :; do
+		[[ -t 1 ]] && clear
+		sample
+		echo
+		sleep "$interval"
+	done
+else
+	sample
+fi
