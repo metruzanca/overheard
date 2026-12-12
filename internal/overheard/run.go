@@ -1,3 +1,5 @@
+//go:build !daemon
+
 package overheard
 
 import (
@@ -7,10 +9,11 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"os/signal"
 	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -18,8 +21,6 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/glib"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 )
-
-const appID = "io.github.metruzanca.Overheard"
 
 var (
 	idleKeepMu sync.Mutex
@@ -61,8 +62,7 @@ func addEnvFlag(name, flag string) {
 }
 
 // releaseIdle drops a one-shot callback once it has run. Without this the
-// keep-alive slice grows for the whole process lifetime, which matters for an
-// app that lives in the tray for days.
+// keep-alive slice grows for the whole process lifetime.
 func releaseIdle(cb *glib.SourceFunc) {
 	idleKeepMu.Lock()
 	defer idleKeepMu.Unlock()
@@ -74,10 +74,12 @@ func releaseIdle(cb *glib.SourceFunc) {
 	}
 }
 
-// RunGUI starts the GTK application and blocks until it exits. When hidden is
-// true and a tray is available, the first activation from an autostart launch
-// stays in the tray. Later activations still open the window.
-func (a *App) RunGUI(hidden bool) {
+// RunGUI starts the GTK window and blocks until it closes. The window is a
+// client of the tray daemon, which owns recording and playback state. Closing
+// the window exits this process, so GTK and GStreamer memory goes with it.
+func RunGUI(sessionsDir, modelsDir string, hidden bool) {
+	_ = modelsDir
+	_ = hidden
 	// The window is a handful of labels, a button and a list. Force the CPU
 	// renderer so GTK does not load the Vulkan/GL driver stack, which costs
 	// about 100 MB of RSS for work a software rasterizer does just as well
@@ -92,66 +94,34 @@ func (a *App) RunGUI(hidden bool) {
 		addEnvFlag("GDK_DISABLE", "gl")
 	}
 	// Cap glibc's per-thread arenas. With the GStreamer and GTK thread pools
-	// this trims anonymous memory, and the app does no heavy allocation.
+	// this trims anonymous memory, and the UI does no heavy allocation.
 	if glib.Getenv("MALLOC_ARENA_MAX") == "" {
 		glib.Setenv("MALLOC_ARENA_MAX", "2", true)
 	}
-	// The UI is idle most of the time, so collect a smaller heap in exchange
-	// for a little more GC work.
 	debug.SetGCPercent(50)
 
-	for _, tool := range pipelineTools {
-		if err := requireTool(tool); err != nil {
-			log.Fatal(err)
-		}
+	client, err := ensureDaemon()
+	if err != nil {
+		log.Fatal(err)
 	}
+	defer client.Close()
 
 	gapp := adw.NewApplication(appID, gio.GApplicationDefaultFlagsValue)
 
-	var t *tray
 	var u *ui
-
-	// destroyUI throws the window away. The tray keeps the app alive, so a
-	// closed window should not keep its widget tree, media pipeline and
-	// drawing surface resident. ensureUI rebuilds it on the next show.
-	var destroyUI func()
-	destroyUI = func() {
-		if u == nil {
-			return
-		}
-		ui := u
-		u = nil
-		a.attachUI(nil)
-		ui.destroy()
-	}
-
 	ensureUI := func() *ui {
 		if u == nil {
-			u = buildUI(a, gapp)
-			a.attachUI(u)
+			u = buildUI(client, sessionsDir, gapp)
+			u.quit = func() { gapp.Quit() }
 			u.refreshSessions()
-			rec, sess, busy := a.state()
-			switch {
-			case rec != nil:
-				u.setRecording(sess, rec)
-			case busy:
-				u.setBusy(true, "Working")
-			default:
-				u.setIdle()
+			if st, err := client.Status(); err == nil {
+				u.applyStatus(st)
 			}
 
 			self := u
 			var onClose func(gtk.Window) bool
 			onClose = func(gtk.Window) bool {
-				// Without a tray, closing is a quit. While recording it
-				// deserves the save-or-discard warning.
-				if t == nil {
-					if rec, _, _ := a.state(); rec != nil {
-						requestQuit(a, gapp, self)
-						return true
-					}
-				}
-				destroyUI()
+				gapp.Quit()
 				return true
 			}
 			self.win.ConnectCloseRequest(&onClose)
@@ -159,27 +129,14 @@ func (a *App) RunGUI(hidden bool) {
 		}
 		return u
 	}
+	showWindow := func() { ensureUI().present() }
 
-	// The window is always destroyed on close, so a rebuild is needed before
-	// the next show.
-	showWindow := func() {
-		ensureUI().present()
-	}
-
-	startupHidden := hidden
-	onActivate := func(gio.Application) {
-		if startupHidden && t != nil {
-			startupHidden = false
-			return
-		}
-		startupHidden = false
-		showWindow()
-	}
+	onActivate := func(gio.Application) { showWindow() }
 	gapp.ConnectActivate(&onActivate)
 
 	currentSettings := loadSettings()
 	addToggleAction(gapp, "autostart", currentSettings.OpenOnStartup, func(enabled bool) (bool, error) {
-		got, err := setAutostart(a.ctx, enabled)
+		got, err := setAutostart(context.Background(), enabled)
 		if err != nil {
 			return got, err
 		}
@@ -192,184 +149,65 @@ func (a *App) RunGUI(hidden bool) {
 		idle(func() { ensureUI().showError(err.Error()) })
 	})
 
-	addAction(gapp, "toggle-recording", func() { go a.toggle() })
+	addAction(gapp, "toggle-recording", func() {
+		if err := client.Toggle(); err != nil {
+			idle(func() { ensureUI().showError(err.Error()) })
+		}
+	})
 	addAction(gapp, "show-sessions", func() {
 		showWindow()
 		ensureUI().stack.SetVisibleChildName("sessions")
 	})
 	addAction(gapp, "about", func() { showAbout(gapp) })
 	addAction(gapp, "quit", func() {
-		requestQuit(a, gapp, ensureUI())
+		_ = client.Quit()
+		gapp.Quit()
 	})
 
 	gapp.SetAccelsForAction("app.toggle-recording", []string{"<Control>r"})
 	gapp.SetAccelsForAction("app.quit", []string{"<Control>q"})
 
-	var err error
-	t, err = startTray(
-		func() { idle(showWindow) },
-		func() { go a.toggle() },
-		func() { idle(func() { requestQuit(a, gapp, ensureUI()) }) },
-	)
-	if err != nil {
-		log.Printf("tray icon unavailable: %v", err)
-	} else {
-		gapp.Hold()
-	}
-
-	// Keep the tray icon, label and elapsed time in sync without needing a
-	// window to be open.
-	trayTick := glib.SourceFunc(func(uintptr) bool {
-		if t != nil {
-			if rec, _, _ := a.state(); rec != nil {
-				t.setRecording(true, formatClock(rec.elapsedMs()))
-			} else {
-				t.setRecording(false, "")
-			}
-		}
-		return true
-	})
-	idleKeepMu.Lock()
-	idleKeep = append(idleKeep, &trayTick)
-	idleKeepMu.Unlock()
-	// Add the timeout once the main loop runs.
-	idle(func() { glib.TimeoutAdd(1000, &trayTick, 0) })
-
-	// A SIGINT or SIGTERM cancels the app context. Save the recording and quit
-	// instead of letting the process die with live recorder children.
+	// Logout and task managers send SIGTERM to the window process. Quit the
+	// UI cleanly; the daemon keeps recording.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		<-a.ctx.Done()
-		idle(func() {
-			a.shutdown()
-			gapp.Quit()
-		})
+		<-sig
+		idle(func() { gapp.Quit() })
 	}()
 
 	// Our own flags are not GApplication options.
 	code := gapp.Run(1, os.Args[:1])
-	// The main loop is gone, so tear down the window by hand. This also stops
-	// any playback child that outlived the window.
-	destroyUI()
-	if t != nil {
-		t.Close()
-		gapp.Release()
+	if u != nil {
+		u.destroy()
 	}
 	if code != 0 {
 		os.Exit(int(code))
 	}
 }
 
-// errInterrupted reports that a command stopped early because of a signal.
-// Main turns it into exit code 130. Audio recorded so far is still saved.
-var errInterrupted = errors.New("interrupted")
-
-// Record captures both tracks for d and transcribes them without a UI.
-func (a *App) Record(d time.Duration) error {
-	if err := checkPipelineTools(); err != nil {
-		return err
+// ensureDaemon connects to the tray daemon, starting it when it is not
+// already running.
+func ensureDaemon() (*rpcClient, error) {
+	if c, err := connectRPC(); err == nil {
+		return c, nil
 	}
-	var last string
-	progress := progressPrinter(&last)
-
-	m, err := ensureModel(a.ctx, a.modelsDir, nil)
-	if err != nil {
-		return err
-	}
-	s, err := createSession(a.sessionsDir)
-	if err != nil {
-		return err
-	}
-	r := newRecorder(s)
-	if err := r.start(a.ctx); err != nil {
-		s.setStatus(statusFailed, err.Error())
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "recording %s for %s\n", s.Dir, d)
-	interrupted := false
-	select {
-	case <-time.After(d):
-	case <-a.ctx.Done():
-		interrupted = true
-		fmt.Fprintln(os.Stderr, "interrupted; saving what was recorded")
-	}
-	parts := r.stop(context.Background())
-
-	if interrupted {
-		// Archive the audio only. Transcription can be retried later.
-		if err := finalizeAudio(context.Background(), s, parts, progress); err != nil {
-			return err
-		}
-		s.setStatus(statusPending, "")
-		fmt.Println(s.Dir)
-		return errInterrupted
-	}
-
-	if err := finalizeSession(a.ctx, s, parts, m, progress); err != nil {
-		return err
-	}
-	fmt.Println(s.Dir)
-	return nil
-}
-
-// Transcribe re-runs the pipeline for an existing session directory.
-func (a *App) Transcribe(dir string) error {
-	if err := checkPipelineTools(); err != nil {
-		return err
-	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	s, err := openSession(abs)
-	if err != nil {
-		return err
-	}
-	m, err := ensureModel(a.ctx, a.modelsDir, nil)
-	if err != nil {
-		return err
-	}
-	var last string
-	return a.recoverSession(context.Background(), s, m, progressPrinter(&last))
-}
-
-// requestQuit stops a live recording before quitting. The user chooses
-// between saving the audio for later transcription and discarding it.
-func requestQuit(a *App, gapp *adw.Application, u *ui) {
-	rec, _, _ := a.state()
-	if rec == nil {
-		a.shutdown()
-		gapp.Quit()
-		return
-	}
-
-	dialog := adw.NewMessageDialog(&u.win.Window,
-		"Recording in progress",
-		"Closing Overheard will stop the recording. Save it to transcribe it later, or discard it.")
-	dialog.AddResponse("cancel", "Cancel")
-	dialog.AddResponse("save", "Save and Close")
-	dialog.AddResponse("discard", "Discard Recording")
-	dialog.SetResponseAppearance("save", adw.ResponseSuggestedValue)
-	dialog.SetResponseAppearance("discard", adw.ResponseDestructiveValue)
-	dialog.SetDefaultResponse("save")
-	dialog.SetCloseResponse("cancel")
-	dialog.SetModal(true)
-	dialog.SetTransientFor(&u.win.Window)
-
-	var onResponse func(adw.MessageDialog, string)
-	onResponse = func(_ adw.MessageDialog, id string) {
-		dialog.Close()
-		switch id {
-		case "save":
-			a.shutdown()
-			gapp.Quit()
-		case "discard":
-			a.discard()
-			gapp.Quit()
+	spawnDaemon()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		if c, err := connectRPC(); err == nil {
+			return c, nil
 		}
 	}
-	dialog.ConnectResponse(&onResponse)
-	u.keep = append(u.keep, &onResponse, dialog)
-	dialog.Present()
+	return nil, fmt.Errorf("could not reach the Overheard daemon; is %s installed?", daemonBinaryPath())
+}
+
+func spawnDaemon() {
+	cmd := exec.Command(daemonBinaryPath())
+	if err := cmd.Start(); err != nil {
+		logf("start daemon: %v", err)
+	}
 }
 
 // addAction registers a parameterless application action and wires its activate
@@ -453,25 +291,4 @@ func showAbout(app *adw.Application) {
 		return
 	}
 	about.Present(&active.Widget)
-}
-
-func progressPrinter(last *string) progressFunc {
-	return func(frac float64, msg string) {
-		if msg == "" || msg == *last {
-			return
-		}
-		*last = msg
-		fmt.Fprintf(os.Stderr, "[%3.0f%%] %s\n", frac*100, msg)
-	}
-}
-
-var pipelineTools = []string{"parec", "pactl", "ffmpeg", "sherpa-onnx-offline"}
-
-func checkPipelineTools() error {
-	for _, tool := range pipelineTools {
-		if _, err := exec.LookPath(tool); err != nil {
-			return fmt.Errorf("%s is not on PATH; run inside the project nix shell", tool)
-		}
-	}
-	return nil
 }

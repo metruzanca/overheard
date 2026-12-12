@@ -1,6 +1,9 @@
+//go:build !daemon
+
 package overheard
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +18,11 @@ import (
 )
 
 type ui struct {
-	app *App
-	win *adw.ApplicationWindow
+	client      *rpcClient
+	ctx         context.Context
+	sessionsDir string
+	quit        func()
+	win         *adw.ApplicationWindow
 
 	status       *gtk.Label
 	elapsed      *gtk.Label
@@ -44,8 +50,10 @@ type ui struct {
 	page       string
 	renderedID string
 	renderedSt string
-	rec        *recorder
-	sess       *session
+	recording  bool
+	busy       bool
+	lastError  string
+	statusErr  bool
 	ticks      int
 	restoring  bool
 	hasError   bool
@@ -53,8 +61,8 @@ type ui struct {
 	dead       atomic.Bool
 }
 
-func buildUI(app *App, gapp *adw.Application) *ui {
-	u := &ui{app: app}
+func buildUI(client *rpcClient, sessionsDir string, gapp *adw.Application) *ui {
+	u := &ui{client: client, ctx: context.Background(), sessionsDir: sessionsDir}
 
 	win := adw.NewApplicationWindow(&gapp.Application)
 	win.SetTitle("Overheard")
@@ -229,7 +237,13 @@ func (u *ui) buildRecordPage() *gtk.Widget {
 	u.toggleButton.AddCssClass("pill")
 	u.toggleButton.SetSizeRequest(240, -1)
 	var onClicked func(gtk.Button)
-	onClicked = func(gtk.Button) { go u.app.toggle() }
+	onClicked = func(gtk.Button) {
+		go func() {
+			if err := u.client.Toggle(); err != nil {
+				u.idle(func() { u.showError(err.Error()) })
+			}
+		}()
+	}
 	u.keep = append(u.keep, &onClicked)
 	u.toggleButton.ConnectClicked(&onClicked)
 	page.Append(&u.toggleButton.Widget)
@@ -328,7 +342,12 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	var onRetry func(gtk.Button)
 	onRetry = func(gtk.Button) {
 		if u.selected != nil {
-			go u.app.retry(u.selected.Dir)
+			dir := u.selected.Dir
+			go func() {
+				if err := u.client.Retry(dir); err != nil {
+					u.idle(func() { u.showError(err.Error()) })
+				}
+			}()
 		}
 	}
 	u.keep = append(u.keep, &onRetry)
@@ -389,16 +408,67 @@ func (u *ui) tick() {
 		return
 	}
 	u.ticks++
-	if u.rec != nil {
-		u.elapsed.SetLabel(formatClock(u.rec.elapsedMs()))
+	if st, err := u.client.Status(); err != nil {
+		if !u.statusErr {
+			u.statusErr = true
+			u.showError("lost connection to the daemon: " + err.Error())
+			if u.quit != nil {
+				u.quit()
+			}
+		}
+	} else {
+		u.statusErr = false
+		u.applyStatus(st)
 	}
 	if u.ticks%4 == 0 && u.stack.GetVisibleChildName() == "sessions" {
 		u.refreshSessions()
 	}
 }
 
+// applyStatus mirrors the daemon state into the widgets. It runs on the main
+// loop, so it touches widgets directly.
+func (u *ui) applyStatus(st Status) {
+	if st.Recording {
+		u.recording = true
+		u.busy = false
+		u.status.SetLabel("Recording")
+		u.elapsed.SetLabel(formatClock(st.ElapsedMs))
+		u.elapsed.SetVisible(true)
+		u.toggleButton.SetLabel("Stop recording")
+		u.toggleButton.RemoveCssClass("suggested-action")
+		u.toggleButton.AddCssClass("destructive-action")
+		u.toggleButton.SetSensitive(true)
+		u.setProgressVisible(false)
+	} else if st.Busy {
+		u.recording = false
+		u.busy = true
+		u.toggleButton.SetSensitive(false)
+		u.retry.SetSensitive(false)
+		u.status.SetLabel("Working")
+		u.setProgressVisible(true)
+		u.setProgress(st.Progress, st.Message)
+		u.elapsed.SetVisible(false)
+	} else {
+		if u.recording || u.busy || u.hasError {
+			u.setIdle()
+		}
+		u.recording = false
+		u.busy = false
+	}
+	if st.Error != "" && st.Error != u.lastError {
+		u.showError(st.Error)
+	}
+	u.lastError = st.Error
+	if st.Mic.Name != "" {
+		u.setDeviceStatus(originMic, st.Mic)
+	}
+	if st.System.Name != "" {
+		u.setDeviceStatus(originSystem, st.System)
+	}
+}
+
 func (u *ui) showDefaultDevices() {
-	mic, sink, err := resolveDefaults(u.app.ctx)
+	mic, sink, err := resolveDefaults(u.ctx)
 	if err != nil {
 		return
 	}
@@ -407,80 +477,57 @@ func (u *ui) showDefaultDevices() {
 }
 
 func (u *ui) setDevice(origin string, dev audioDevice) {
-	u.idle(func() {
-		label := u.micLabel
-		if origin == originSystem {
-			label = u.systemLabel
-		}
-		text := prettyDeviceName(dev.Name)
-		if deviceMuted(u.app.ctx, dev) {
-			text += " (muted)"
-		}
-		label.SetLabel(text)
-		label.SetTooltipText(dev.Name)
-	})
+	text := prettyDeviceName(dev.Name)
+	if deviceMuted(u.ctx, dev) {
+		text += " (muted)"
+	}
+	u.idle(func() { u.setDeviceText(origin, dev.Name, text) })
 }
 
-func (u *ui) setRecording(s *session, r *recorder) {
-	u.idle(func() {
-		u.rec = r
-		u.sess = s
-		u.status.SetLabel("Recording")
-		u.elapsed.SetLabel("0:00")
-		u.elapsed.SetVisible(true)
-		u.toggleButton.SetLabel("Stop recording")
-		u.toggleButton.RemoveCssClass("suggested-action")
-		u.toggleButton.AddCssClass("destructive-action")
-		u.toggleButton.SetSensitive(true)
-		u.setProgressVisible(false)
-	})
+func (u *ui) setDeviceStatus(origin string, st DeviceStatus) {
+	text := prettyDeviceName(st.Name)
+	if st.Muted {
+		text += " (muted)"
+	}
+	u.setDeviceText(origin, st.Name, text)
+}
+
+func (u *ui) setDeviceText(origin, name, text string) {
+	label := u.micLabel
+	if origin == originSystem {
+		label = u.systemLabel
+	}
+	if label.GetLabel() == text {
+		return
+	}
+	label.SetLabel(text)
+	label.SetTooltipText(name)
 }
 
 func (u *ui) setIdle() {
-	u.idle(func() {
-		u.rec = nil
-		u.sess = nil
-		u.status.SetLabel("Idle")
-		u.hasError = false
-		u.elapsed.SetVisible(false)
-		u.toggleButton.SetLabel("Start recording")
-		u.toggleButton.RemoveCssClass("destructive-action")
-		u.toggleButton.AddCssClass("suggested-action")
-		u.toggleButton.SetSensitive(true)
-	})
-}
-
-func (u *ui) setBusy(busy bool, msg string) {
-	u.idle(func() {
-		u.toggleButton.SetSensitive(!busy)
-		u.retry.SetSensitive(!busy)
-		if busy {
-			u.hasError = false
-			u.status.SetLabel("Working")
-			u.setProgressVisible(true)
-			u.setProgress(0, msg)
-			return
-		}
-		u.setProgressVisible(false)
-		if u.rec == nil && !u.hasError {
-			u.setIdle()
-		}
-	})
+	u.recording = false
+	u.busy = false
+	u.status.SetLabel("Idle")
+	u.hasError = false
+	u.elapsed.SetVisible(false)
+	u.toggleButton.SetLabel("Start recording")
+	u.toggleButton.RemoveCssClass("destructive-action")
+	u.toggleButton.AddCssClass("suggested-action")
+	u.toggleButton.SetSensitive(true)
+	u.setProgressVisible(false)
 }
 
 func (u *ui) setProgress(frac float64, msg string) {
-	u.idle(func() {
-		if frac < 0 {
-			frac = 0
-		}
-		if frac > 1 {
-			frac = 1
-		}
-		u.progress.SetFraction(frac)
-		if msg != "" {
-			u.progressText.SetLabel(msg)
-		}
-	})
+	if frac < 0 {
+		frac = 0
+	}
+	if frac > 1 {
+		frac = 1
+	}
+	u.progress.SetFraction(frac)
+	if msg != "" {
+		u.progressText.SetLabel(msg)
+	}
 }
 
 func (u *ui) setProgressVisible(visible bool) {
@@ -511,7 +558,7 @@ func (u *ui) refreshSessions() {
 	if u.media != nil && u.media.GetPlaying() {
 		return
 	}
-	summaries, err := loadSessions(u.app.sessionsDir)
+	summaries, err := loadSessions(u.sessionsDir)
 	if err != nil {
 		return
 	}
@@ -574,7 +621,7 @@ func (u *ui) confirmDelete(s sessionSummary) {
 		if s.Dir == u.mediaDir {
 			u.releaseMedia()
 		}
-		if err := u.app.deleteSession(s.Dir); err != nil {
+		if err := u.client.Delete(s.Dir); err != nil {
 			u.showError(err.Error())
 			return
 		}
@@ -662,7 +709,10 @@ func (u *ui) showDetail(s sessionSummary) {
 	u.reveal.SetVisible(true)
 	u.retry.SetVisible(s.Status != statusDone || !s.HasText)
 	u.delete.SetVisible(true)
-	if ok, why := u.app.canDelete(s.Dir); ok {
+	if ok, why, err := u.client.CanDelete(s.Dir); err != nil {
+		u.delete.SetSensitive(true)
+		u.delete.SetTooltipText("Delete this session")
+	} else if ok {
 		u.delete.SetSensitive(true)
 		u.delete.SetTooltipText("Delete this session")
 	} else {

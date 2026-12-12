@@ -51,7 +51,7 @@ while (($#)); do
 done
 
 if ((${#roots[@]} == 0)); then
-	mapfile -t roots < <(pgrep -x overheard || true)
+	mapfile -t roots < <(pgrep -x overheard; pgrep -x overheardd)
 fi
 if ((${#roots[@]} == 0)); then
 	echo "overheard is not running" >&2

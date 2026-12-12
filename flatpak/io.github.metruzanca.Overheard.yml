@@ -14,6 +14,8 @@ finish-args:
   - --env=MALLOC_ARENA_MAX=2
   - --filesystem=xdg-music:create
   - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=io.github.metruzanca.Overheard.Daemon
+  - --talk-name=io.github.metruzanca.Overheard.Daemon
 
 modules:
   - name: sherpa-onnx
@@ -43,6 +45,7 @@ modules:
     build-commands:
       - tar -xf go1.27.3.linux-*.tar.gz
       - /run/build/overheard/go/bin/go build -trimpath -ldflags="-s -w" -o /app/bin/overheard .
+      - /run/build/overheard/go/bin/go build -trimpath -ldflags="-s -w" -tags daemon -o /app/bin/overheardd .
       - install -Dm644 data/io.github.metruzanca.Overheard.desktop /app/share/applications/io.github.metruzanca.Overheard.desktop
       - install -Dm644 data/io.github.metruzanca.Overheard.metainfo.xml /app/share/metainfo/io.github.metruzanca.Overheard.metainfo.xml
       - install -Dm644 data/icons/io.github.metruzanca.Overheard.svg /app/share/icons/hicolor/scalable/apps/io.github.metruzanca.Overheard.svg

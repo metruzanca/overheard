@@ -23,7 +23,7 @@ ln -sf "$(command -v io.github.metruzanca.Overheard)" ~/.local/bin/overheard
 
 ## Usage
 
-Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Startup in the main menu starts Overheard in the tray at login. Closing the window hides it while the tray icon keeps the app alive. While recording, the tray icon switches from the speech bubble to the same bubble in red. The menu item becomes Stop Recording and the elapsed time is shown in the menu.
+Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Startup in the main menu starts the tray daemon at login. Closing the window exits the UI process; the tray icon keeps the daemon and any recording alive, and reopening it from the tray starts a fresh window. While recording, the tray icon switches from the speech bubble to the same bubble in red. The menu item becomes Stop Recording and the elapsed time is shown in the menu.
 
 Quitting during a recording opens a confirmation with three choices: cancel, save the audio for later transcription, or discard the recording entirely.
 
@@ -70,7 +70,7 @@ exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 ## How it works
 
 - Capture goes through the PulseAudio compatibility layer. The mic is `@DEFAULT_SOURCE@` and the system track is the default sink's `.monitor` source, both recorded with `parec`. PipeWire does not expose those monitor nodes to `pw-record`.
-- Both defaults are polled once a second through `pactl`. A change rotates a part and keeps the session going.
+- The tray daemon (`overheardd`) owns recording and the tray icon and links no GTK. The window (`overheard`) is a separate process that talks to it over D-Bus, so closing the window returns its memory while recording continues.- Both defaults are polled once a second through `pactl`. A change rotates a part and keeps the session going.
 - Parts are raw 48 kHz stereo PCM until Stop, then assembled with silence gaps into one timeline per track.
 - ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition.
 - sherpa-onnx decodes each track, tokens are grouped into segments at pauses and sentence boundaries, and both tracks are merged by timestamp.

@@ -195,8 +195,8 @@ func TestAutostartFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "Exec=") || !strings.Contains(string(data), "--hidden") {
-		t.Errorf("autostart entry does not launch hidden: %s", data)
+	if !strings.Contains(string(data), "Exec=") || !strings.Contains(string(data), "overheardd") {
+		t.Errorf("autostart entry does not launch the daemon: %s", data)
 	}
 
 	enabled, err = setAutostartFile(false)

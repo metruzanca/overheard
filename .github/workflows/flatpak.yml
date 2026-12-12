@@ -60,6 +60,7 @@ jobs:
             for tool in parec pactl ffmpeg sherpa-onnx-offline; do
               command -v "$tool" >/dev/null || exit 1
             done
+            test -x /app/bin/overheardd || exit 1
             ldd /app/bin/overheard | grep "not found" && exit 1
             exit 0
           '

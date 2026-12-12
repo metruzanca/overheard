@@ -7,11 +7,31 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
-// App owns everything that outlives a single window: the model, the
-// current recording and the session lifecycle.
+// DeviceStatus is the device a recorder part is using.
+type DeviceStatus struct {
+	Name  string `json:"name"`
+	Muted bool   `json:"muted"`
+}
+
+// Status is a snapshot of everything the UI and the tray need to render. It
+// crosses the daemon boundary as JSON.
+type Status struct {
+	Recording bool         `json:"recording"`
+	Busy      bool         `json:"busy"`
+	Session   string       `json:"session"`
+	ElapsedMs int64        `json:"elapsedMs"`
+	Progress  float64      `json:"progress"`
+	Message   string       `json:"message"`
+	Error     string       `json:"error"`
+	Mic       DeviceStatus `json:"mic"`
+	System    DeviceStatus `json:"system"`
+}
+
+// App owns everything that outlives a single window: the model, the current
+// recording and the session lifecycle. It has no UI dependencies so it can run
+// in the tray daemon.
 type App struct {
 	sessionsDir string
 	modelsDir   string
@@ -19,15 +39,18 @@ type App struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu    sync.Mutex
-	rec   *recorder
-	sess  *session
-	model modelSet
-	busy  bool
+	mu       sync.Mutex
+	rec      *recorder
+	sess     *session
+	model    modelSet
+	busy     bool
+	progress float64
+	message  string
+	lastErr  string
+	mic      DeviceStatus
+	system   DeviceStatus
 
 	shutdownOnce sync.Once
-
-	ui atomic.Pointer[ui]
 }
 
 func New(sessionsDir, modelsDir string) *App {
@@ -41,15 +64,44 @@ func NewWithContext(ctx context.Context, sessionsDir, modelsDir string) *App {
 	return &App{sessionsDir: sessionsDir, modelsDir: modelsDir, ctx: ctx, cancel: cancel}
 }
 
-func (a *App) attachUI(u *ui) { a.ui.Store(u) }
-
-func (a *App) getUI() *ui { return a.ui.Load() }
-
-// state is a consistent snapshot for a freshly opened window.
-func (a *App) state() (*recorder, *session, bool) {
+// Status returns a consistent snapshot of the app.
+func (a *App) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.rec, a.sess, a.busy
+	st := Status{
+		Busy:     a.busy,
+		Progress: a.progress,
+		Message:  a.message,
+		Error:    a.lastErr,
+		Mic:      a.mic,
+		System:   a.system,
+	}
+	if a.rec != nil {
+		st.Recording = true
+		st.ElapsedMs = a.rec.elapsedMs()
+		if a.sess != nil {
+			st.Session = a.sess.Manifest.ID
+		}
+	}
+	return st
+}
+
+func (a *App) setProgress(frac float64, msg string) {
+	a.mu.Lock()
+	a.progress = frac
+	a.message = msg
+	a.mu.Unlock()
+}
+
+func (a *App) reportProgress(frac float64, msg string) {
+	a.setProgress(frac, msg)
+}
+
+func (a *App) setError(err error) {
+	a.mu.Lock()
+	a.lastErr = err.Error()
+	a.mu.Unlock()
+	logf("error: %v", err)
 }
 
 func (a *App) start() {
@@ -59,16 +111,22 @@ func (a *App) start() {
 		return
 	}
 	a.busy = true
+	a.lastErr = ""
+	a.progress = 0
+	a.message = "Preparing"
 	a.mu.Unlock()
 
-	if ui := a.getUI(); ui != nil {
-		ui.setBusy(true, "Preparing")
+	if mic, sink, err := resolveDefaults(a.ctx); err == nil {
+		micSt := DeviceStatus{Name: mic.Name, Muted: deviceMuted(a.ctx, mic)}
+		sysSt := DeviceStatus{Name: sink.Name, Muted: deviceMuted(a.ctx, sink)}
+		a.mu.Lock()
+		a.mic = micSt
+		a.system = sysSt
+		a.mu.Unlock()
 	}
 
 	m, err := ensureModel(a.ctx, a.modelsDir, func(done, total int64) {
-		if u := a.getUI(); u != nil {
-			u.setProgress(float64(done)/float64(total), fmt.Sprintf("Downloading model, %d%%", 100*done/total))
-		}
+		a.setProgress(float64(done)/float64(total), fmt.Sprintf("Downloading model, %d%%", 100*done/total))
 	})
 	if err != nil {
 		a.finishStart(err)
@@ -82,14 +140,17 @@ func (a *App) start() {
 
 	r := newRecorder(s)
 	r.onDevices = func(origin string, dev audioDevice) {
-		if u := a.getUI(); u != nil {
-			u.setDevice(origin, dev)
+		st := DeviceStatus{Name: dev.Name, Muted: deviceMuted(a.ctx, dev)}
+		a.mu.Lock()
+		if origin == originSystem {
+			a.system = st
+		} else {
+			a.mic = st
 		}
+		a.mu.Unlock()
 	}
 	r.onFault = func(origin string, err error) {
-		if u := a.getUI(); u != nil {
-			u.showError(err.Error())
-		}
+		a.setError(err)
 	}
 	if err := r.start(a.ctx); err != nil {
 		s.setStatus(statusFailed, err.Error())
@@ -102,24 +163,21 @@ func (a *App) start() {
 	a.sess = s
 	a.model = m
 	a.busy = false
+	a.progress = 0
+	a.message = ""
 	a.mu.Unlock()
-
-	if ui := a.getUI(); ui != nil {
-		ui.setRecording(s, r)
-	}
 	logf("recording session %s to %s", s.Manifest.ID, s.Dir)
 }
 
 func (a *App) finishStart(err error) {
 	a.mu.Lock()
 	a.busy = false
-	a.mu.Unlock()
-	if ui := a.getUI(); ui != nil {
-		ui.setBusy(false, "")
-		if err != nil {
-			ui.showError(err.Error())
-		}
+	a.progress = 0
+	a.message = ""
+	if err != nil {
+		a.lastErr = err.Error()
 	}
+	a.mu.Unlock()
 	logf("could not start recording: %v", err)
 }
 
@@ -127,42 +185,32 @@ func (a *App) stop() {
 	a.mu.Lock()
 	r, s, m := a.rec, a.sess, a.model
 	a.rec, a.sess = nil, nil
+	a.busy = r != nil
+	a.progress = 0
+	if r != nil {
+		a.message = "Saving audio"
+	}
 	a.mu.Unlock()
 	if r == nil {
 		return
 	}
 
-	if ui := a.getUI(); ui != nil {
-		ui.setBusy(true, "Stopping recording")
-	}
 	parts := r.stop(a.ctx)
-	if ui := a.getUI(); ui != nil {
-		ui.setIdle()
-		ui.setBusy(true, "Saving audio")
-		ui.scheduleRefresh()
-	}
-
-	a.mu.Lock()
-	a.busy = true
-	a.mu.Unlock()
-
 	go func() {
-		err := finalizeSession(a.ctx, s, parts, m, a.progress)
+		err := finalizeSession(a.ctx, s, parts, m, a.reportProgress)
 		a.mu.Lock()
 		a.busy = false
+		a.progress = 0
+		a.message = ""
+		if err != nil {
+			a.lastErr = err.Error()
+		}
 		a.mu.Unlock()
 		if err != nil {
-			if ui := a.getUI(); ui != nil {
-				ui.showError(err.Error())
-				ui.setBusy(false, "")
-			}
+			logf("session %s failed: %v", s.Manifest.ID, err)
 			return
 		}
 		logf("session %s finished: %s", s.Manifest.ID, filepath.Join(s.Dir, "transcript.md"))
-		if ui := a.getUI(); ui != nil {
-			ui.setBusy(false, "")
-			ui.scheduleRefresh()
-		}
 	}()
 }
 
@@ -177,12 +225,6 @@ func (a *App) toggle() {
 	}
 }
 
-func (a *App) progress(frac float64, msg string) {
-	if ui := a.getUI(); ui != nil {
-		ui.setProgress(frac, msg)
-	}
-}
-
 // retry re-runs the pipeline for an unfinished session. It handles both
 // "audio was never finalized" and "audio is fine but transcription failed".
 func (a *App) retry(dir string) {
@@ -192,49 +234,38 @@ func (a *App) retry(dir string) {
 		return
 	}
 	a.busy = true
+	a.lastErr = ""
+	a.progress = 0
+	a.message = "Preparing session"
 	a.mu.Unlock()
 
 	go func() {
 		defer func() {
 			a.mu.Lock()
 			a.busy = false
+			a.progress = 0
+			a.message = ""
 			a.mu.Unlock()
-			if u := a.getUI(); u != nil {
-				u.setBusy(false, "")
-				u.scheduleRefresh()
-			}
 		}()
 
 		s, err := openSession(dir)
 		if err != nil {
-			a.finishRetry(err)
+			a.setError(err)
 			return
 		}
 		m, err := ensureModel(a.ctx, a.modelsDir, nil)
 		if err != nil {
-			a.finishRetry(err)
+			a.setError(err)
 			return
-		}
-		if u := a.getUI(); u != nil {
-			u.setBusy(true, "Preparing session")
 		}
 		if err := a.recover(s, m); err != nil {
-			a.finishRetry(err)
-			return
+			a.setError(err)
 		}
 	}()
-
-}
-
-func (a *App) finishRetry(err error) {
-	if ui := a.getUI(); ui != nil {
-		ui.showError(err.Error())
-	}
-	logf("retry failed: %v", err)
 }
 
 func (a *App) recover(s *session, m modelSet) error {
-	return a.recoverSession(a.ctx, s, m, a.progress)
+	return a.recoverSession(a.ctx, s, m, a.reportProgress)
 }
 
 func (a *App) recoverSession(ctx context.Context, s *session, m modelSet, progress progressFunc) error {
@@ -325,6 +356,7 @@ func (a *App) discard() {
 	a.mu.Lock()
 	r, s := a.rec, a.sess
 	a.rec, a.sess = nil, nil
+	a.busy = false
 	a.mu.Unlock()
 
 	if r != nil {
@@ -347,6 +379,7 @@ func (a *App) shutdown() {
 		r, s := a.rec, a.sess
 		busy := a.busy
 		a.rec, a.sess = nil, nil
+		a.busy = false
 		a.mu.Unlock()
 
 		if r != nil {

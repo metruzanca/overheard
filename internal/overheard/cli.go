@@ -57,7 +57,7 @@ that wrapper to a shorter name for convenience:
 		SilenceUsage: true,
 		Args:         cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir).RunGUI(opts.hidden)
+			RunGUI(opts.sessionsDir, opts.modelsDir, opts.hidden)
 			return nil
 		},
 	}
@@ -188,7 +188,7 @@ func newGUICommand(opts *cliOptions) *cobra.Command {
 		Short:   "Open the desktop window",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir).RunGUI(false)
+			RunGUI(opts.sessionsDir, opts.modelsDir, false)
 			return nil
 		},
 	}

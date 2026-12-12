@@ -1,0 +1,144 @@
+package overheard
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/godbus/dbus/v5"
+)
+
+var (
+	daemonPath  = dbus.ObjectPath("/io/github/metruzanca/Overheard/Daemon")
+	daemonIface = daemonBusName
+)
+
+// rpcServer is exported on the session bus by the daemon. Methods return
+// quickly and let the App work on its own goroutines.
+type rpcServer struct {
+	app  *App
+	quit func()
+}
+
+func (s *rpcServer) Status() (string, *dbus.Error) {
+	raw, err := json.Marshal(s.app.Status())
+	if err != nil {
+		return "", dbus.MakeFailedError(err)
+	}
+	return string(raw), nil
+}
+
+func (s *rpcServer) Toggle() *dbus.Error {
+	go s.app.toggle()
+	return nil
+}
+
+func (s *rpcServer) Start() *dbus.Error {
+	go s.app.start()
+	return nil
+}
+
+func (s *rpcServer) Stop() *dbus.Error {
+	go s.app.stop()
+	return nil
+}
+
+func (s *rpcServer) Retry(dir string) *dbus.Error {
+	go s.app.retry(dir)
+	return nil
+}
+
+func (s *rpcServer) Delete(dir string) *dbus.Error {
+	if err := s.app.deleteSession(dir); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
+func (s *rpcServer) CanDelete(dir string) (bool, string, *dbus.Error) {
+	ok, why := s.app.canDelete(dir)
+	return ok, why, nil
+}
+
+func (s *rpcServer) Quit() *dbus.Error {
+	// Answer the call first; shutting the recorder down can take a moment.
+	go func() {
+		s.app.shutdown()
+		s.quit()
+	}()
+	return nil
+}
+
+// rpcClient talks to the daemon from the UI process.
+type rpcClient struct {
+	conn *dbus.Conn
+	obj  dbus.BusObject
+}
+
+func connectRPC() (*rpcClient, error) {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return nil, fmt.Errorf("connect to session bus: %w", err)
+	}
+	var has bool
+	if err := conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, daemonBusName).Store(&has); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if !has {
+		conn.Close()
+		return nil, fmt.Errorf("overheard daemon is not running")
+	}
+	return &rpcClient{conn: conn, obj: conn.Object(daemonBusName, daemonPath)}, nil
+}
+
+func (c *rpcClient) Close() {
+	if c.conn != nil {
+		c.conn.Close()
+		c.conn = nil
+	}
+}
+
+func (c *rpcClient) Status() (Status, error) {
+	var raw string
+	if err := c.obj.Call(daemonIface+".Status", 0).Store(&raw); err != nil {
+		return Status{}, err
+	}
+	var st Status
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return Status{}, err
+	}
+	return st, nil
+}
+
+func (c *rpcClient) Toggle() error {
+	return c.obj.Call(daemonIface+".Toggle", 0).Err
+}
+
+func (c *rpcClient) Start() error {
+	return c.obj.Call(daemonIface+".Start", 0).Err
+}
+
+func (c *rpcClient) Stop() error {
+	return c.obj.Call(daemonIface+".Stop", 0).Err
+}
+
+func (c *rpcClient) Retry(dir string) error {
+	return c.obj.Call(daemonIface+".Retry", 0, dir).Err
+}
+
+func (c *rpcClient) Delete(dir string) error {
+	return c.obj.Call(daemonIface+".Delete", 0, dir).Err
+}
+
+func (c *rpcClient) CanDelete(dir string) (bool, string, error) {
+	var ok bool
+	var why string
+	if err := c.obj.Call(daemonIface+".CanDelete", 0, dir).Store(&ok, &why); err != nil {
+		return false, "", err
+	}
+	return ok, why, nil
+}
+
+func (c *rpcClient) Quit() error {
+	return c.obj.Call(daemonIface+".Quit", 0).Err
+}

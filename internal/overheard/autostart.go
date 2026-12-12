@@ -74,7 +74,7 @@ func setAutostartPortal(ctx context.Context, enabled bool) (bool, error) {
 		"handle_token": dbus.MakeVariant(token),
 		"reason":       dbus.MakeVariant("Start Overheard automatically when you log in."),
 		"autostart":    dbus.MakeVariant(enabled),
-		"commandline":  dbus.MakeVariant([]string{"overheard", "--hidden"}),
+		"commandline":  dbus.MakeVariant([]string{"overheardd"}),
 	}
 	obj := conn.Object(portalBusName, portalObjectPath)
 	call := obj.CallWithContext(ctx, portalBackgroundIface+".RequestBackground", 0, "", options)
@@ -139,11 +139,7 @@ func setAutostartFile(enabled bool) (bool, error) {
 		return false, nil
 	}
 
-	exe, err := os.Executable()
-	if err != nil {
-		return false, err
-	}
-	exec := exe
+	exec := daemonBinaryPath()
 	if strings.ContainsAny(exec, " \t") {
 		exec = `"` + strings.ReplaceAll(exec, `"`, `\"`) + `"`
 	}
@@ -151,7 +147,7 @@ func setAutostartFile(enabled bool) (bool, error) {
 Type=Application
 Name=Overheard
 Comment=Record meetings and transcribe them locally
-Exec=%s --hidden
+Exec=%s
 X-GNOME-Autostart-enabled=true
 `, exec)
 
