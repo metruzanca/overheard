@@ -198,6 +198,13 @@ func TestAutostartFile(t *testing.T) {
 	if !strings.Contains(string(data), "Exec=") || !strings.Contains(string(data), "overheardd") {
 		t.Errorf("autostart entry does not launch the daemon: %s", data)
 	}
+	// KDE ignores the GNOME key, so the entry must also be valid as plain XDG
+	// autostart and wait for the panel before registering a tray item.
+	for _, want := range []string{"X-GNOME-Autostart-enabled=true", "X-KDE-autostart-after=panel", "Hidden=false"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("autostart entry is missing %q: %s", want, data)
+		}
+	}
 
 	enabled, err = setAutostartFile(false)
 	if err != nil || enabled {

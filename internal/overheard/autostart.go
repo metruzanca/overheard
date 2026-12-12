@@ -148,7 +148,9 @@ Type=Application
 Name=Overheard
 Comment=Record meetings and transcribe them locally
 Exec=%s
+Hidden=false
 X-GNOME-Autostart-enabled=true
+X-KDE-autostart-after=panel
 `, exec)
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
