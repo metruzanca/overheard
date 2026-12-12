@@ -17,11 +17,12 @@ import (
 )
 
 type segment struct {
-	Origin  string `json:"origin"`
-	Speaker string `json:"speaker"`
-	StartMs int64  `json:"start_ms"`
-	EndMs   int64  `json:"end_ms"`
-	Text    string `json:"text"`
+	Origin    string `json:"origin"`
+	Speaker   string `json:"speaker"`
+	SpeakerID string `json:"speaker_id,omitempty"`
+	StartMs   int64  `json:"start_ms"`
+	EndMs     int64  `json:"end_ms"`
+	Text      string `json:"text"`
 }
 
 type sherpaResult struct {
@@ -38,8 +39,9 @@ var sherpaCmd = func(ctx context.Context, m modelSet, wav string, threads int) *
 
 // transcribeTrack decodes one 16 kHz mono WAV and returns timestamped
 // segments. Parakeet does not produce sentence boundaries, so tokens are
-// grouped by pauses and terminal punctuation.
-func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int) ([]segment, error) {
+// grouped by pauses and terminal punctuation. When labeler is non-nil,
+// segments also break at speaker changes.
+func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int, labeler *speakerLabeler) ([]segment, error) {
 	if threads <= 0 {
 		threads = modelThreads
 	}
@@ -73,11 +75,11 @@ func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int) (
 	if !found {
 		return nil, withCommandOutput(fmt.Errorf("sherpa-onnx produced no recognisable result"), stderr.String())
 	}
-	segs := segmentsFromTokens(result.Tokens, result.Timestamps)
+	segs := segmentsFromTokens(result.Tokens, result.Timestamps, labeler)
 	if len(segs) == 0 && strings.TrimSpace(result.Text) != "" {
 		// SenseVoice and some other models return text without token
 		// timestamps. Split it into sentences and spread them over the track.
-		segs = segmentsFromText(result.Text, wavDurationMs(wav))
+		segs = segmentsFromText(result.Text, wavDurationMs(wav), labeler)
 	}
 	return segs, nil
 }
@@ -110,7 +112,7 @@ func wavDurationMs(path string) int64 {
 
 // segmentsFromText is the fallback for models that do not report token
 // timestamps. Sentences are sized proportionally by character count.
-func segmentsFromText(text string, durationMs int64) []segment {
+func segmentsFromText(text string, durationMs int64, labeler *speakerLabeler) []segment {
 	parts := splitSentences(text)
 	total := 0
 	for _, p := range parts {
@@ -130,7 +132,11 @@ func segmentsFromText(text string, durationMs int64) []segment {
 		if i == len(parts)-1 {
 			end = durationMs
 		}
-		segs = append(segs, segment{StartMs: start, EndMs: end, Text: p})
+		speaker, id := "", ""
+		if labeler != nil {
+			speaker, id = labeler.speakerAt(start, end)
+		}
+		segs = append(segs, segment{StartMs: start, EndMs: end, Text: p, Speaker: speaker, SpeakerID: id})
 		start = end
 	}
 	return segs
@@ -210,7 +216,7 @@ func estimateTokenMs(tok string) int64 {
 	return ms
 }
 
-func segmentsFromTokens(tokens []string, times []float64) []segment {
+func segmentsFromTokens(tokens []string, times []float64, labeler *speakerLabeler) []segment {
 	n := len(tokens)
 	if len(times) < n {
 		n = len(times)
@@ -222,15 +228,17 @@ func segmentsFromTokens(tokens []string, times []float64) []segment {
 	var segs []segment
 	var text strings.Builder
 	var startMs, endMs int64 = -1, -1
+	var speaker, speakerID string
 	prevSentenceEnd := false
 
 	flush := func() {
 		clean := strings.TrimSpace(text.String())
 		if clean != "" && startMs >= 0 {
-			segs = append(segs, segment{StartMs: startMs, EndMs: endMs, Text: clean})
+			segs = append(segs, segment{StartMs: startMs, EndMs: endMs, Text: clean, Speaker: speaker, SpeakerID: speakerID})
 		}
 		text.Reset()
 		startMs, endMs = -1, -1
+		speaker, speakerID = "", ""
 	}
 
 	for i := 0; i < n; i++ {
@@ -248,16 +256,25 @@ func segmentsFromTokens(tokens []string, times []float64) []segment {
 			end += lastTokenTrailingMs
 		}
 
+		tokSpeaker, tokSpeakerID := "", ""
+		if labeler != nil {
+			tokSpeaker, tokSpeakerID = labeler.lookup(start)
+		}
+
 		// Parakeet sometimes stamps a closing punctuation token at the start
 		// of the following word. Keep it with the sentence it belongs to.
 		if startMs >= 0 && !isPunctuationToken(tok) {
 			gap := start - endMs
-			if gap > segmentGapMs || (prevSentenceEnd && (gap > sentenceGapMs || startsUpper(tok))) || end-startMs > segmentMaxDuration {
+			speakerChanged := tokSpeaker != "" && speaker != "" && tokSpeaker != speaker
+			if gap > segmentGapMs || (prevSentenceEnd && (gap > sentenceGapMs || startsUpper(tok))) || end-startMs > segmentMaxDuration || speakerChanged {
 				flush()
 			}
 		}
 		if startMs < 0 {
 			startMs = start
+		}
+		if speaker == "" && tokSpeaker != "" {
+			speaker, speakerID = tokSpeaker, tokSpeakerID
 		}
 		text.WriteString(tok)
 		endMs = end
@@ -274,7 +291,9 @@ func mergeSegments(byOrigin map[string][]segment) []segment {
 	for _, origin := range origins {
 		for _, s := range byOrigin[origin] {
 			s.Origin = origin
-			s.Speaker = speakerFor(origin)
+			if s.Speaker == "" {
+				s.Speaker = speakerFor(origin)
+			}
 			all = append(all, s)
 		}
 	}

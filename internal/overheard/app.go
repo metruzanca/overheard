@@ -58,6 +58,11 @@ type App struct {
 	dlCancel context.CancelFunc
 	dlState  modelDownloadState
 
+	diarDlMu     sync.Mutex
+	diarDlGen    uint64
+	diarDlCancel context.CancelFunc
+	diarDlState  modelDownloadState
+
 	shutdownOnce sync.Once
 }
 
@@ -97,6 +102,63 @@ func (a *App) setDevices(mic, system string) error {
 
 func (a *App) resolveTargets(ctx context.Context) (mic, system audioDevice, err error) {
 	return resolveTargets(ctx, a.settingsSnapshot())
+}
+
+// decodeSetupFor attaches the speaker models when the setting is on. A failed
+// download is not fatal: transcription continues with origin labels and the
+// transcript carries a warning.
+func (a *App) decodeSetupFor(m modelSet, progress progressFunc) decodeSetup {
+	setup := decodeSetup{Model: m}
+	if !a.settingsSnapshot().Diarize {
+		return setup
+	}
+	d, err := a.ensureDiarizationFor(progress)
+	if err != nil {
+		setup.DiarizeWarning = "Speaker identification was skipped: " + err.Error()
+		logf("speaker identification unavailable: %v", err)
+		return setup
+	}
+	setup.Diarizer = &d
+	return setup
+}
+
+// ensureDiarizationFor serialises speaker model downloads with speech model
+// downloads. progress is the session-level value, so the pack fills the bar
+// up to five percent before transcription starts.
+func (a *App) ensureDiarizationFor(progress progressFunc) (diarizationSet, error) {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	return ensureDiarization(a.ctx, a.modelsDir, func(done, total int64) {
+		if progress != nil && total > 0 {
+			progress(0.05*float64(done)/float64(total), fmt.Sprintf("Downloading speaker models, %d%%", 100*done/total))
+		}
+	}, func(msg string) {
+		if progress != nil {
+			progress(0.05, msg)
+		}
+	})
+}
+
+// renameSessionSpeaker is the daemon-side rename guard. A live pipeline owns
+// its transcript, so it may not be edited.
+func (a *App) renameSessionSpeaker(dir, id, label string) error {
+	root := filepath.Clean(a.sessionsDir)
+	dir = filepath.Clean(dir)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsRune(rel, os.PathSeparator) {
+		return fmt.Errorf("refusing to rename speakers in %s: not a session directory", dir)
+	}
+	a.mu.Lock()
+	busy := a.busy
+	recording := a.rec != nil && a.sess != nil && a.sess.Dir == dir
+	a.mu.Unlock()
+	if busy {
+		return fmt.Errorf("wait for the current session to finish")
+	}
+	if recording {
+		return fmt.Errorf("stop the recording first")
+	}
+	return renameSpeaker(dir, id, label)
 }
 
 // Status returns a consistent snapshot of the app.
@@ -179,6 +241,9 @@ func (a *App) start() {
 		return
 	}
 	s.setModel(m.Spec.ID)
+	if a.settingsSnapshot().Diarize && !speakerDiarization.ready(a.modelsDir) {
+		a.startDiarizationDownload()
+	}
 
 	r := newRecorder(s)
 	r.resolve = a.resolveTargets
@@ -240,7 +305,8 @@ func (a *App) stop() {
 
 	parts := r.stop(a.ctx)
 	go func() {
-		err := finalizeSession(a.ctx, s, parts, m, a.reportProgress)
+		setup := a.decodeSetupFor(m, a.reportProgress)
+		err := finalizeSession(a.ctx, s, parts, setup, a.reportProgress)
 		a.mu.Lock()
 		a.busy = false
 		a.progress = 0
@@ -314,17 +380,17 @@ func (a *App) retryWith(dir string, spec modelSpec, language string) {
 			a.setError(err)
 			return
 		}
-		if err := a.recover(s, m); err != nil {
+		if err := a.recover(s, a.decodeSetupFor(m, nil)); err != nil {
 			a.setError(err)
 		}
 	}()
 }
 
-func (a *App) recover(s *session, m modelSet) error {
-	return a.recoverSession(a.ctx, s, m, a.reportProgress)
+func (a *App) recover(s *session, setup decodeSetup) error {
+	return a.recoverSession(a.ctx, s, setup, a.reportProgress)
 }
 
-func (a *App) recoverSession(ctx context.Context, s *session, m modelSet, progress progressFunc) error {
+func (a *App) recoverSession(ctx context.Context, s *session, setup decodeSetup, progress progressFunc) error {
 	needAudio := !fileExists(trackPath(s.Dir, originMic)) && !fileExists(trackPath(s.Dir, originSystem))
 	if needAudio {
 		parts := partsFromManifest(s)
@@ -335,7 +401,7 @@ func (a *App) recoverSession(ctx context.Context, s *session, m modelSet, progre
 			return err
 		}
 	}
-	return transcribeSession(ctx, s, m, progress)
+	return transcribeSession(ctx, s, setup, progress)
 }
 
 func partsFromManifest(s *session) []*part {

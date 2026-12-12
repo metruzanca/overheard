@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const transcriptSchema = 1
+const transcriptSchema = 2
 
 const (
 	statusRecording    = "recording"

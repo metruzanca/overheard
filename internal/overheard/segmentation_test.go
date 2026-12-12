@@ -13,7 +13,7 @@ func TestSplitSentencesCJK(t *testing.T) {
 }
 
 func TestSegmentsFromTextDistributes(t *testing.T) {
-	segs := segmentsFromText("Hello there. How are you?", 4000)
+	segs := segmentsFromText("Hello there. How are you?", 4000, nil)
 	if len(segs) != 2 {
 		t.Fatalf("got %d segments: %+v", len(segs), segs)
 	}
@@ -29,7 +29,7 @@ func TestSegmentsFromTextDistributes(t *testing.T) {
 }
 
 func TestSegmentsFromTextEmpty(t *testing.T) {
-	if got := segmentsFromText("   ", 1000); got != nil {
+	if got := segmentsFromText("   ", 1000, nil); got != nil {
 		t.Errorf("empty text should produce no segments: %+v", got)
 	}
 }

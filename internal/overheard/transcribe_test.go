@@ -41,7 +41,7 @@ while [ "$i" -lt 1500 ]; do printf '%d.0,' "$i"; i=$((i+1)); done
 printf '0]}'
 `)
 
-	segs, err := transcribeTrack(context.Background(), modelSet{}, "ignored.wav", 1)
+	segs, err := transcribeTrack(context.Background(), modelSet{}, "ignored.wav", 1, nil)
 	if err != nil {
 		t.Fatalf("transcribeTrack: %v", err)
 	}
@@ -56,7 +56,7 @@ printf '0]}'
 func TestTranscribeTrackReportsStderrOnFailure(t *testing.T) {
 	stubSherpa(t, "#!/bin/sh\nprintf 'boom: bad model\\n' >&2\nexit 1\n")
 
-	_, err := transcribeTrack(context.Background(), modelSet{}, "ignored.wav", 1)
+	_, err := transcribeTrack(context.Background(), modelSet{}, "ignored.wav", 1, nil)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -68,7 +68,7 @@ func TestTranscribeTrackReportsStderrOnFailure(t *testing.T) {
 func TestTranscribeTrackReportsEmptyOutput(t *testing.T) {
 	stubSherpa(t, "#!/bin/sh\nprintf 'no json here\\n'\n")
 
-	_, err := transcribeTrack(context.Background(), modelSet{}, "ignored.wav", 1)
+	_, err := transcribeTrack(context.Background(), modelSet{}, "ignored.wav", 1, nil)
 	if err == nil || !strings.Contains(err.Error(), "no recognisable result") {
 		t.Fatalf("got %v, want a no-result error", err)
 	}
@@ -82,7 +82,7 @@ func TestTranscribeTrackHonoursContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := transcribeTrack(ctx, modelSet{}, "ignored.wav", 1); err == nil {
+	if _, err := transcribeTrack(ctx, modelSet{}, "ignored.wav", 1, nil); err == nil {
 		t.Fatal("expected a context error")
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {

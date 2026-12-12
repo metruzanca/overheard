@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -75,18 +76,27 @@ func finalizeAudio(ctx context.Context, s *session, parts []*part, progress prog
 	return nil
 }
 
+// decodeSetup groups everything transcription needs: the speech model and,
+// when speaker identification is on, the installed diarization models.
+type decodeSetup struct {
+	Model          modelSet
+	Diarizer       *diarizationSet
+	DiarizeWarning string
+}
+
 // finalizeSession archives the audio and then transcribes it.
-func finalizeSession(ctx context.Context, s *session, parts []*part, m modelSet, progress progressFunc) error {
+func finalizeSession(ctx context.Context, s *session, parts []*part, setup decodeSetup, progress progressFunc) error {
 	if err := finalizeAudio(ctx, s, parts, progress); err != nil {
 		return err
 	}
-	return transcribeSession(ctx, s, m, progress)
+	return transcribeSession(ctx, s, setup, progress)
 }
 
 // transcribeSession decodes the archived tracks and writes the transcript. It
 // is also the retry path for sessions whose transcription failed or was
 // interrupted.
-func transcribeSession(ctx context.Context, s *session, m modelSet, progress progressFunc) error {
+func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progress progressFunc) error {
+	m := setup.Model
 	s.setStatus(statusTranscribing, "")
 	s.setModel(m.Spec.ID)
 	work := workDir(s.Dir)
@@ -95,18 +105,42 @@ func transcribeSession(ctx context.Context, s *session, m modelSet, progress pro
 	}
 	defer os.RemoveAll(work)
 
+	names := speakerLabels(s.Dir)
 	byOrigin := make(map[string][]segment)
+	var speakers []speakerInfo
+	var warnings []string
+	if setup.DiarizeWarning != "" {
+		warnings = append(warnings, setup.DiarizeWarning)
+	}
+
 	for i, origin := range origins {
 		audio := trackPath(s.Dir, origin)
 		if !fileExists(audio) {
 			continue
 		}
-		report(progress, 0.1+0.8*float64(i)/float64(len(origins)), "Transcribing "+origin)
 		asr := filepath.Join(work, origin+"-16k.wav")
 		if err := makeASRWav(audio, asr); err != nil {
 			return failSession(s, fmt.Errorf("prepare %s audio: %w", origin, err))
 		}
-		segs, err := transcribeTrack(ctx, m, asr, modelThreads)
+
+		var labeler *speakerLabeler
+		if setup.Diarizer != nil {
+			report(progress, 0.1+0.8*float64(i)/float64(len(origins)), "Identifying speakers on "+origin)
+			turns, err := diarizeTrack(ctx, *setup.Diarizer, asr, modelThreads)
+			if err != nil {
+				if ctx.Err() != nil {
+					return failSession(s, ctx.Err())
+				}
+				warnings = append(warnings, fmt.Sprintf("Speaker identification on the %s track failed: %v", origin, err))
+			} else {
+				var originSpeakers []speakerInfo
+				labeler, originSpeakers = newSpeakerLabeler(origin, turns, names)
+				speakers = append(speakers, originSpeakers...)
+			}
+		}
+
+		report(progress, 0.1+0.8*float64(i)/float64(len(origins)), "Transcribing "+origin)
+		segs, err := transcribeTrack(ctx, m, asr, modelThreads, labeler)
 		if err != nil {
 			return failSession(s, fmt.Errorf("transcribe %s: %w", origin, err))
 		}
@@ -120,6 +154,7 @@ func transcribeSession(ctx context.Context, s *session, m modelSet, progress pro
 	if s.Manifest.EndedAt != nil {
 		ended = *s.Manifest.EndedAt
 	}
+	speakers = completeSpeakers(speakers, byOrigin, names)
 	tf := transcriptFile{
 		Schema:     transcriptSchema,
 		SessionID:  s.Manifest.ID,
@@ -127,6 +162,8 @@ func transcribeSession(ctx context.Context, s *session, m modelSet, progress pro
 		EndedAt:    ended,
 		DurationMs: s.Manifest.DurationMs,
 		Model:      m.Spec.ID,
+		Speakers:   speakers,
+		Warnings:   warnings,
 		Segments:   mergeSegments(byOrigin),
 	}
 	for _, origin := range origins {
@@ -150,6 +187,34 @@ func transcribeSession(ctx context.Context, s *session, m modelSet, progress pro
 	s.mu.Unlock()
 	report(progress, 1, "Done")
 	return nil
+}
+
+// completeSpeakers gives a track a default identity when diarization was off
+// or found no turns, so Me and Them are still renameable.
+func completeSpeakers(speakers []speakerInfo, byOrigin map[string][]segment, names map[string]string) []speakerInfo {
+	have := make(map[string]bool, len(speakers))
+	for _, s := range speakers {
+		have[s.Origin] = true
+	}
+	for _, origin := range origins {
+		segs, ok := byOrigin[origin]
+		if !ok || have[origin] {
+			continue
+		}
+		id := origin + ":0"
+		label := speakerFor(origin)
+		if name := strings.TrimSpace(names[id]); name != "" {
+			label = name
+		}
+		speakers = append(speakers, speakerInfo{ID: id, Origin: origin, Label: label})
+		for i := range segs {
+			if segs[i].Speaker == "" {
+				segs[i].Speaker = label
+				segs[i].SpeakerID = id
+			}
+		}
+	}
+	return speakers
 }
 
 func (s *session) partsForLocked(origin string) []partMeta {

@@ -152,6 +152,7 @@ func newPathCommand(opts *cliOptions) *cobra.Command {
 
 func newRecordCommand(opts *cliOptions) *cobra.Command {
 	var model, language string
+	var diarize, noDiarize bool
 	cmd := &cobra.Command{
 		Use:   "record",
 		Short: "Record and transcribe without opening the window",
@@ -161,9 +162,15 @@ func newRecordCommand(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if diarize && noDiarize {
+				return fmt.Errorf("--diarize and --no-diarize cannot be used together")
+			}
 			app := NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir)
 			if err := app.applyModelFlags(model, language); err != nil {
 				return err
+			}
+			if diarize || noDiarize {
+				app.applyDiarizeFlag(diarize)
 			}
 			return app.Record(duration)
 		},
@@ -171,11 +178,14 @@ func newRecordCommand(opts *cliOptions) *cobra.Command {
 	cmd.Flags().Duration("duration", 30*time.Second, "how long to record")
 	cmd.Flags().StringVar(&model, "model", "", "speech model id (see `overheard models`)")
 	cmd.Flags().StringVar(&language, "language", "", "language code for multilingual models, empty for auto")
+	cmd.Flags().BoolVar(&diarize, "diarize", false, "identify speakers, overriding the saved setting")
+	cmd.Flags().BoolVar(&noDiarize, "no-diarize", false, "skip speaker identification, overriding the saved setting")
 	return cmd
 }
 
 func newTranscribeCommand(opts *cliOptions) *cobra.Command {
 	var model, language string
+	var diarize, noDiarize bool
 	cmd := &cobra.Command{
 		Use:   "transcribe <session>",
 		Short: "Run transcription again for a session",
@@ -185,15 +195,23 @@ func newTranscribeCommand(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if diarize && noDiarize {
+				return fmt.Errorf("--diarize and --no-diarize cannot be used together")
+			}
 			app := NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir)
 			if err := app.applyModelFlags(model, language); err != nil {
 				return err
+			}
+			if diarize || noDiarize {
+				app.applyDiarizeFlag(diarize)
 			}
 			return app.Transcribe(dir)
 		},
 	}
 	cmd.Flags().StringVar(&model, "model", "", "speech model id (see `overheard models`)")
 	cmd.Flags().StringVar(&language, "language", "", "language code for multilingual models, empty for auto")
+	cmd.Flags().BoolVar(&diarize, "diarize", false, "identify speakers, overriding the saved setting")
+	cmd.Flags().BoolVar(&noDiarize, "no-diarize", false, "skip speaker identification, overriding the saved setting")
 	return cmd
 }
 
@@ -212,6 +230,11 @@ func newModelsCommand(opts *cliOptions) *cobra.Command {
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.ID, m.Languages, modelSizeLabel(m.Size), installed)
 			}
+			installed := "no"
+			if speakerDiarization.ready(opts.modelsDir) {
+				installed = "yes"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", "speaker-diarization", "any", modelSizeLabel(speakerDiarization.size()), installed)
 			return w.Flush()
 		},
 	}

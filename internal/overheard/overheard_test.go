@@ -15,7 +15,7 @@ func TestSegmentsFromTokensSplitsOnPauses(t *testing.T) {
 	tokens := []string{" Hello", ",", " world", ".", " Next", " sentence", "."}
 	times := []float64{0.0, 0.2, 0.4, 0.6, 1.8, 2.0, 2.2}
 
-	segs := segmentsFromTokens(tokens, times)
+	segs := segmentsFromTokens(tokens, times, nil)
 	if len(segs) != 2 {
 		t.Fatalf("got %d segments, want 2: %+v", len(segs), segs)
 	}
@@ -33,7 +33,7 @@ func TestSegmentsFromTokensSplitsOnPauses(t *testing.T) {
 func TestSegmentsFromTokensKeepsSubwords(t *testing.T) {
 	tokens := []string{" We", "ll", ",", " I", " don", "'", "t", " know", "."}
 	times := []float64{0, 0.1, 0.2, 0.3, 0.4, 0.45, 0.5, 0.6, 0.7}
-	segs := segmentsFromTokens(tokens, times)
+	segs := segmentsFromTokens(tokens, times, nil)
 	if len(segs) != 1 {
 		t.Fatalf("got %d segments, want 1", len(segs))
 	}
@@ -274,7 +274,7 @@ func TestListJSON(t *testing.T) {
 func TestPunctuationStaysWithPreviousSentence(t *testing.T) {
 	tokens := []string{" yes", ".", " It", " is", "."}
 	times := []float64{0.0, 1.2, 1.3, 1.5, 1.6}
-	segs := segmentsFromTokens(tokens, times)
+	segs := segmentsFromTokens(tokens, times, nil)
 	if len(segs) != 2 {
 		t.Fatalf("got %d segments: %+v", len(segs), segs)
 	}

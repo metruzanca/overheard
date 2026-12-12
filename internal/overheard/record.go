@@ -16,7 +16,7 @@ var errInterrupted = errors.New("interrupted")
 
 // Record captures both tracks for d and transcribes them without a UI.
 func (a *App) Record(d time.Duration) error {
-	if err := checkPipelineTools(); err != nil {
+	if err := a.checkTools(); err != nil {
 		return err
 	}
 	var last string
@@ -57,7 +57,7 @@ func (a *App) Record(d time.Duration) error {
 		return errInterrupted
 	}
 
-	if err := finalizeSession(a.ctx, s, parts, m, progress); err != nil {
+	if err := finalizeSession(a.ctx, s, parts, a.decodeSetupFor(m, progress), progress); err != nil {
 		return err
 	}
 	fmt.Println(s.Dir)
@@ -66,7 +66,7 @@ func (a *App) Record(d time.Duration) error {
 
 // Transcribe re-runs the pipeline for an existing session directory.
 func (a *App) Transcribe(dir string) error {
-	if err := checkPipelineTools(); err != nil {
+	if err := a.checkTools(); err != nil {
 		return err
 	}
 	abs, err := filepath.Abs(dir)
@@ -82,7 +82,8 @@ func (a *App) Transcribe(dir string) error {
 		return err
 	}
 	var last string
-	return a.recoverSession(context.Background(), s, m, progressPrinter(&last))
+	progress := progressPrinter(&last)
+	return a.recoverSession(context.Background(), s, a.decodeSetupFor(m, progress), progress)
 }
 
 func progressPrinter(last *string) progressFunc {
@@ -101,6 +102,21 @@ func checkPipelineTools() error {
 	for _, tool := range pipelineTools {
 		if _, err := exec.LookPath(tool); err != nil {
 			return fmt.Errorf("%s is not on PATH; run inside the project nix shell", tool)
+		}
+	}
+	return nil
+}
+
+var diarizationTool = "sherpa-onnx-offline-speaker-diarization"
+
+// checkTools also requires the diarization binary when the feature is on.
+func (a *App) checkTools() error {
+	if err := checkPipelineTools(); err != nil {
+		return err
+	}
+	if a.settingsSnapshot().Diarize {
+		if _, err := exec.LookPath(diarizationTool); err != nil {
+			return fmt.Errorf("%s is not on PATH; run inside the project nix shell", diarizationTool)
 		}
 	}
 	return nil

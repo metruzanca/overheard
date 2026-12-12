@@ -22,6 +22,7 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 bin/sherpa-onnx-offline /app/bin/sherpa-onnx-offline
+      - install -Dm755 bin/sherpa-onnx-offline-speaker-diarization /app/bin/sherpa-onnx-offline-speaker-diarization
       - mkdir -p /app/lib
       - cp -a lib/. /app/lib/
     sources:

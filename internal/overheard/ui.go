@@ -47,6 +47,7 @@ type ui struct {
 	reveal     *gtk.Button
 	retry      *gtk.Button
 	delete     *gtk.Button
+	speakerBox *gtk.Box
 
 	micRow      *adw.ComboRow
 	systemRow   *adw.ComboRow
@@ -55,6 +56,14 @@ type ui struct {
 	micSel      uint32
 	systemSel   uint32
 	syncingDev  bool
+
+	speakerGroup *adw.PreferencesGroup
+	diarizeRow   *adw.SwitchRow
+	diarizeOn    bool
+	syncingDiar  bool
+	diarizeBusy  bool
+	speakerChips []*gtk.Button
+	speakerKeep  []any
 
 	downloadedGroup   *adw.PreferencesGroup
 	availableGroup    *adw.PreferencesGroup
@@ -346,6 +355,12 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.modelLabel.SetXalign(0)
 	detail.Append(&u.modelLabel.Widget)
 
+	// Detected speakers are shown as chips so a name can be edited without
+	// leaving the transcript.
+	u.speakerBox = gtk.NewBox(gtk.OrientationHorizontalValue, 6)
+	u.speakerBox.SetVisible(false)
+	detail.Append(&u.speakerBox.Widget)
+
 	// The media controls are built for the first playable session and then
 	// reused. Switching pages releases their stream.
 	u.mediaSlot = gtk.NewBox(gtk.OrientationVerticalValue, 0)
@@ -435,6 +450,19 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	group.Add(&u.systemRow.Widget)
 
 	page.Add(group)
+
+	u.speakerGroup = adw.NewPreferencesGroup()
+	u.speakerGroup.SetTitle("Speaker identification")
+	u.speakerGroup.SetDescription("Labels who spoke on the microphone and system tracks. The model pack is about 45 MB and downloads when you turn this on.")
+	u.diarizeRow = adw.NewSwitchRow()
+	u.diarizeRow.SetTitle("Identify speakers")
+	u.diarizeRow.SetSubtitle("Separates multiple voices on each track.")
+	var onDiarize func(gobject.Object, uintptr)
+	onDiarize = func(gobject.Object, uintptr) { u.diarizationChanged() }
+	u.diarizeRow.ConnectNotify(&onDiarize)
+	u.keep = append(u.keep, &onDiarize)
+	u.speakerGroup.Add(&u.diarizeRow.Widget)
+	page.Add(u.speakerGroup)
 
 	u.downloadedGroup = adw.NewPreferencesGroup()
 	u.downloadedGroup.SetTitle("Downloaded models")
@@ -725,6 +753,55 @@ func (u *ui) downloadModel(id string) {
 	}()
 }
 
+func (u *ui) diarizationChanged() {
+	if u.syncingDiar || u.diarizeRow == nil {
+		return
+	}
+	enabled := u.diarizeRow.GetActive()
+	if enabled == u.diarizeOn {
+		return
+	}
+	u.diarizeOn = enabled
+	u.diarizeBusy = true
+	go func() {
+		err := u.client.SetDiarization(enabled)
+		u.idle(func() {
+			u.diarizeBusy = false
+			if err != nil {
+				u.showError(err.Error())
+				u.syncingDiar = true
+				u.diarizeOn = !enabled
+				u.diarizeRow.SetActive(!enabled)
+				u.syncingDiar = false
+			}
+		})
+	}()
+}
+
+// syncDiarizationRow mirrors daemon state, including a background download,
+// without re-triggering the switch handler.
+func (u *ui) syncDiarizationRow(d diarizationView) {
+	if u.diarizeRow == nil {
+		return
+	}
+	if !u.syncingDiar && !u.diarizeBusy && u.diarizeRow.GetActive() != d.Enabled {
+		u.syncingDiar = true
+		u.diarizeOn = d.Enabled
+		u.diarizeRow.SetActive(d.Enabled)
+		u.syncingDiar = false
+	}
+	sub := "Separates multiple voices on each track."
+	switch {
+	case d.Download.Running:
+		sub = fmt.Sprintf("Downloading speaker models, %d%%", int(d.Download.Progress*100))
+	case d.Download.Error != "":
+		sub = "Could not download speaker models: " + d.Download.Error
+	case !d.Installed:
+		sub = "Separates multiple voices on each track. The models download when this is on."
+	}
+	u.diarizeRow.SetSubtitle(sub)
+}
+
 func (u *ui) updateModelProgress() {
 	if u.downloadedGroup == nil {
 		return
@@ -734,6 +811,7 @@ func (u *ui) updateModelProgress() {
 		return
 	}
 	u.modelView = view
+	u.syncDiarizationRow(view.Diarization)
 	if view.Download.Running {
 		id := view.Download.ID
 		msg := fmt.Sprintf("Downloading %d%%", int(view.Download.Progress*100))
@@ -814,6 +892,11 @@ func (u *ui) refreshSettingsPage() {
 	u.micSel = u.fillDeviceCombo(u.micRow, u.micDevices, st.MicSource, dl.DefaultSource)
 	u.systemSel = u.fillDeviceCombo(u.systemRow, u.sinkDevices, st.SystemSink, dl.DefaultSink)
 	u.syncingDev = false
+
+	u.syncingDiar = true
+	u.diarizeOn = st.Diarize
+	u.diarizeRow.SetActive(st.Diarize)
+	u.syncingDiar = false
 
 	u.refreshRecognition()
 }
@@ -1271,17 +1354,92 @@ func (u *ui) showDetail(s sessionSummary) {
 	u.renderedSt = s.Status
 
 	if tf, err := readTranscript(filepath.Join(s.Dir, "transcript.json")); err == nil {
+		u.renderSpeakerChips(s.Dir, &tf)
 		u.buffer.SetText("", 0)
 		var iter gtk.TextIter
 		u.buffer.GetEndIter(&iter)
 		u.buffer.InsertMarkup(&iter, renderTranscriptMarkup(tf), -1)
 	} else if data, err := os.ReadFile(filepath.Join(s.Dir, "transcript.md")); err == nil {
+		u.renderSpeakerChips(s.Dir, nil)
 		u.buffer.SetText(string(data), -1)
 	} else if s.Error != "" {
+		u.renderSpeakerChips(s.Dir, nil)
 		u.buffer.SetText(s.Error, -1)
 	} else {
+		u.renderSpeakerChips(s.Dir, nil)
 		u.buffer.SetText("No transcript yet.", -1)
 	}
+}
+
+// renderSpeakerChips rebuilds the rename buttons for one transcript.
+func (u *ui) renderSpeakerChips(dir string, tf *transcriptFile) {
+	if u.speakerBox == nil {
+		return
+	}
+	for _, btn := range u.speakerChips {
+		u.speakerBox.Remove(&btn.Widget)
+	}
+	u.speakerChips = nil
+	u.speakerKeep = nil
+	if tf == nil || len(tf.Speakers) == 0 {
+		u.speakerBox.SetVisible(false)
+		return
+	}
+	for _, sp := range tf.Speakers {
+		sp := sp
+		btn := gtk.NewButtonWithLabel(sp.Label)
+		btn.AddCssClass("pill")
+		btn.SetTooltipText("Rename " + sp.Label)
+		var onClicked func(gtk.Button)
+		onClicked = func(gtk.Button) { u.renameSpeakerDialog(dir, sp) }
+		btn.ConnectClicked(&onClicked)
+		u.speakerKeep = append(u.speakerKeep, &onClicked)
+		u.speakerBox.Append(&btn.Widget)
+		u.speakerChips = append(u.speakerChips, btn)
+	}
+	u.speakerBox.SetVisible(true)
+}
+
+func (u *ui) renameSpeakerDialog(dir string, sp speakerInfo) {
+	dialog := adw.NewMessageDialog(&u.win.Window,
+		"Rename speaker",
+		"Choose a name for "+sp.Label+". Leave it empty to use the detected name.")
+	entry := gtk.NewEntry()
+	entry.SetText(sp.Label)
+	entry.SetPlaceholderText(sp.Label)
+	entry.SetActivatesDefault(true)
+	dialog.SetExtraChild(&entry.Widget)
+	dialog.AddResponse("cancel", "Cancel")
+	dialog.AddResponse("rename", "Rename")
+	dialog.SetResponseAppearance("rename", adw.ResponseSuggestedValue)
+	dialog.SetDefaultResponse("rename")
+	dialog.SetCloseResponse("cancel")
+	dialog.SetModal(true)
+	dialog.SetTransientFor(&u.win.Window)
+
+	var onResponse func(adw.MessageDialog, string)
+	onResponse = func(_ adw.MessageDialog, id string) {
+		dialog.Close()
+		if id != "rename" {
+			return
+		}
+		label := entry.GetText()
+		go func() {
+			if err := u.client.RenameSpeaker(dir, sp.ID, label); err != nil {
+				u.idle(func() { u.showError(err.Error()) })
+				return
+			}
+			u.idle(func() {
+				u.renderedID = ""
+				if u.selected != nil {
+					u.showDetail(*u.selected)
+				}
+			})
+		}()
+	}
+	u.keep = append(u.keep, &onResponse, dialog, entry)
+	dialog.ConnectResponse(&onResponse)
+	dialog.Present()
 }
 
 func sessionModelLabel(id string) string {

@@ -120,6 +120,20 @@ func (s *rpcServer) DeleteModel(id string) *dbus.Error {
 	return nil
 }
 
+func (s *rpcServer) SetDiarization(enabled bool) *dbus.Error {
+	if err := s.app.setDiarization(enabled); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
+func (s *rpcServer) RenameSpeaker(dir, id, label string) *dbus.Error {
+	if err := s.app.renameSessionSpeaker(dir, id, label); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
 func (s *rpcServer) Quit() *dbus.Error {
 	// Answer the call first; shutting the recorder down can take a moment.
 	go func() {
@@ -254,6 +268,14 @@ func (c *rpcClient) DownloadModel(id string) error {
 
 func (c *rpcClient) DeleteModel(id string) error {
 	return c.obj.Call(daemonIface+".DeleteModel", 0, id).Err
+}
+
+func (c *rpcClient) SetDiarization(enabled bool) error {
+	return c.obj.Call(daemonIface+".SetDiarization", 0, enabled).Err
+}
+
+func (c *rpcClient) RenameSpeaker(dir, id, label string) error {
+	return c.obj.Call(daemonIface+".RenameSpeaker", 0, dir, id, label).Err
 }
 
 func (c *rpcClient) Quit() error {

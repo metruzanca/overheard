@@ -35,10 +35,19 @@ type modelView struct {
 
 // modelsView is the whole picker state.
 type modelsView struct {
-	Models   []modelView        `json:"models"`
-	Selected string             `json:"selected"`
-	Language string             `json:"language"`
-	Download modelDownloadState `json:"download"`
+	Models      []modelView        `json:"models"`
+	Selected    string             `json:"selected"`
+	Language    string             `json:"language"`
+	Download    modelDownloadState `json:"download"`
+	Diarization diarizationView    `json:"diarization"`
+}
+
+// diarizationView is the speaker identification switch and its model pack.
+type diarizationView struct {
+	Enabled   bool               `json:"enabled"`
+	Installed bool               `json:"installed"`
+	Size      int64              `json:"size"`
+	Download  modelDownloadState `json:"download"`
 }
 
 func (a *App) selectedModel() modelSpec {
@@ -70,6 +79,13 @@ func (a *App) applyModelFlags(id, language string) error {
 		a.mu.Unlock()
 	}
 	return nil
+}
+
+// applyDiarizeFlag applies a CLI override without persisting it.
+func (a *App) applyDiarizeFlag(enabled bool) {
+	a.mu.Lock()
+	a.cfg.Diarize = enabled
+	a.mu.Unlock()
 }
 
 // ensureModelFor serialises downloads so a background download and a Start
@@ -162,6 +178,96 @@ func (a *App) downloadState() modelDownloadState {
 	return a.dlState
 }
 
+// setDiarization stores the switch. Turning it on starts the model pack
+// download; turning it off cancels an in-flight pack download.
+func (a *App) setDiarization(enabled bool) error {
+	a.mu.Lock()
+	a.cfg.Diarize = enabled
+	cfg := a.cfg
+	a.mu.Unlock()
+	if err := cfg.save(); err != nil {
+		return err
+	}
+	if enabled {
+		a.startDiarizationDownload()
+	} else {
+		a.cancelDiarizationDownload()
+	}
+	return nil
+}
+
+func (a *App) diarizationDownloadState() modelDownloadState {
+	a.diarDlMu.Lock()
+	defer a.diarDlMu.Unlock()
+	return a.diarDlState
+}
+
+func (a *App) cancelDiarizationDownload() {
+	a.diarDlMu.Lock()
+	a.diarDlGen++
+	if a.diarDlCancel != nil {
+		a.diarDlCancel()
+		a.diarDlCancel = nil
+	}
+	a.diarDlState = modelDownloadState{}
+	a.diarDlMu.Unlock()
+}
+
+func (a *App) startDiarizationDownload() {
+	if speakerDiarization.ready(a.modelsDir) {
+		a.cancelDiarizationDownload()
+		return
+	}
+	a.diarDlMu.Lock()
+	if a.diarDlState.Running {
+		a.diarDlMu.Unlock()
+		return
+	}
+	a.diarDlMu.Unlock()
+
+	a.diarDlMu.Lock()
+	a.diarDlGen++
+	gen := a.diarDlGen
+	if a.diarDlCancel != nil {
+		a.diarDlCancel()
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.diarDlCancel = cancel
+	a.diarDlState = modelDownloadState{ID: "diarization", Running: true, Message: "Downloading speaker models"}
+	a.diarDlMu.Unlock()
+
+	phase := func(msg string) {
+		a.diarDlMu.Lock()
+		if a.diarDlGen == gen {
+			a.diarDlState.Message = msg
+		}
+		a.diarDlMu.Unlock()
+	}
+	go func() {
+		a.modelMu.Lock()
+		_, err := ensureDiarization(ctx, a.modelsDir, func(done, total int64) {
+			a.diarDlMu.Lock()
+			if a.diarDlGen == gen && total > 0 {
+				a.diarDlState.Progress = float64(done) / float64(total)
+			}
+			a.diarDlMu.Unlock()
+		}, phase)
+		a.modelMu.Unlock()
+		a.diarDlMu.Lock()
+		if a.diarDlGen == gen {
+			a.diarDlState.Running = false
+			a.diarDlState.Message = ""
+			if err != nil {
+				a.diarDlState.Error = err.Error()
+			} else {
+				a.diarDlState.Progress = 1
+			}
+			a.diarDlCancel = nil
+		}
+		a.diarDlMu.Unlock()
+	}()
+}
+
 // modelsView returns the catalog with the installed state and selection.
 func (a *App) modelsView() modelsView {
 	cfg := a.settingsSnapshot()
@@ -169,7 +275,17 @@ func (a *App) modelsView() modelsView {
 	if _, ok := modelByID(selected); !ok {
 		selected = defaultModel().ID
 	}
-	view := modelsView{Selected: selected, Language: cfg.Language, Download: a.downloadState()}
+	view := modelsView{
+		Selected: selected,
+		Language: cfg.Language,
+		Download: a.downloadState(),
+		Diarization: diarizationView{
+			Enabled:   cfg.Diarize,
+			Installed: speakerDiarization.ready(a.modelsDir),
+			Size:      speakerDiarization.size(),
+			Download:  a.diarizationDownloadState(),
+		},
+	}
 	for _, m := range modelCatalog {
 		installed := m.ready(m.dir(a.modelsDir))
 		mv := modelView{

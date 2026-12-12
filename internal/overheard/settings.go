@@ -13,6 +13,7 @@ type settings struct {
 	SystemSink    string `json:"system_sink,omitempty"`
 	ModelID       string `json:"model_id,omitempty"`
 	Language      string `json:"language,omitempty"`
+	Diarize       bool   `json:"diarize"`
 }
 
 func settingsPath() (string, error) {

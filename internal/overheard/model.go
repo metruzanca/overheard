@@ -340,14 +340,172 @@ func ensureModel(ctx context.Context, modelsRoot string, spec modelSpec, languag
 	return set, nil
 }
 
+// pinnedFile is one verified download. Archive is the top level directory
+// inside a .tar.bz2; an empty Archive means the URL is the file itself.
+type pinnedFile struct {
+	URL     string
+	SHA256  string
+	Size    int64
+	Archive string
+	Name    string
+}
+
+// diarizationSpec is the pair of models needed to tell speakers apart. They
+// are much smaller than a speech model and are downloaded as one pack.
+type diarizationSpec struct {
+	Segmentation pinnedFile
+	Embedding    pinnedFile
+}
+
+var speakerDiarization = diarizationSpec{
+	Segmentation: pinnedFile{
+		URL:     "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+		SHA256:  "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
+		Size:    6958444,
+		Archive: "sherpa-onnx-pyannote-segmentation-3-0",
+		Name:    "model.int8.onnx",
+	},
+	Embedding: pinnedFile{
+		URL:    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx",
+		SHA256: "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",
+		Size:   40257283,
+		Name:   "nemo_en_titanet_small.onnx",
+	},
+}
+
+func (d diarizationSpec) dir(modelsRoot string) string {
+	return filepath.Join(modelsRoot, "diarization")
+}
+
+func (d diarizationSpec) path(modelsRoot, kind string, file pinnedFile) string {
+	return filepath.Join(d.dir(modelsRoot), kind, file.Name)
+}
+
+func (d diarizationSpec) ready(modelsRoot string) bool {
+	return fileExists(d.path(modelsRoot, "segmentation", d.Segmentation)) &&
+		fileExists(d.path(modelsRoot, "embedding", d.Embedding))
+}
+
+func (d diarizationSpec) set(modelsRoot string) diarizationSet {
+	return diarizationSet{
+		Segmentation: d.path(modelsRoot, "segmentation", d.Segmentation),
+		Embedding:    d.path(modelsRoot, "embedding", d.Embedding),
+	}
+}
+
+func (d diarizationSpec) size() int64 {
+	return d.Segmentation.Size + d.Embedding.Size
+}
+
+// ensureDiarization downloads whichever half of the pack is missing and
+// returns the installed paths. progress reports the combined byte count.
+func ensureDiarization(ctx context.Context, modelsRoot string, progress func(done, total int64), phase func(string)) (diarizationSet, error) {
+	d := speakerDiarization
+	set := d.set(modelsRoot)
+	if d.ready(modelsRoot) {
+		return set, nil
+	}
+	if err := os.MkdirAll(d.dir(modelsRoot), 0o755); err != nil {
+		return set, fmt.Errorf("create speaker model directory: %w", err)
+	}
+	total := d.size()
+	var base int64
+	fileProgress := func(done, _ int64) {
+		if progress != nil {
+			progress(base+done, total)
+		}
+	}
+
+	if !fileExists(set.Segmentation) {
+		archive, err := downloadPinned(ctx, d.dir(modelsRoot), d.Segmentation, fileProgress)
+		if err != nil {
+			return set, err
+		}
+		if phase != nil {
+			phase("Installing speaker models")
+		}
+		extractDir, err := os.MkdirTemp(d.dir(modelsRoot), ".extract-")
+		if err != nil {
+			os.Remove(archive)
+			return set, err
+		}
+		err = extractTarBz2(archive, extractDir)
+		os.Remove(archive)
+		if err != nil {
+			os.RemoveAll(extractDir)
+			return set, fmt.Errorf("extract speaker segmentation model: %w", err)
+		}
+		src := filepath.Join(extractDir, d.Segmentation.Archive, d.Segmentation.Name)
+		if err := os.MkdirAll(filepath.Dir(set.Segmentation), 0o755); err != nil {
+			os.RemoveAll(extractDir)
+			return set, err
+		}
+		renameErr := os.Rename(src, set.Segmentation)
+		if renameErr != nil {
+			renameErr = copyFile(src, set.Segmentation)
+		}
+		os.RemoveAll(extractDir)
+		if renameErr != nil {
+			return set, fmt.Errorf("install speaker segmentation model: %w", renameErr)
+		}
+	}
+	base = d.Segmentation.Size
+
+	if !fileExists(set.Embedding) {
+		tmp, err := downloadPinned(ctx, d.dir(modelsRoot), d.Embedding, fileProgress)
+		if err != nil {
+			return set, err
+		}
+		if err := os.MkdirAll(filepath.Dir(set.Embedding), 0o755); err != nil {
+			os.Remove(tmp)
+			return set, err
+		}
+		if err := os.Rename(tmp, set.Embedding); err != nil {
+			err = copyFile(tmp, set.Embedding)
+			os.Remove(tmp)
+			if err != nil {
+				return set, fmt.Errorf("install speaker embedding model: %w", err)
+			}
+		}
+	}
+	if progress != nil {
+		progress(total, total)
+	}
+	if !d.ready(modelsRoot) {
+		return set, fmt.Errorf("speaker models are missing after download")
+	}
+	return set, nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
 func downloadModel(ctx context.Context, modelsRoot string, spec modelSpec, progress func(done, total int64)) (string, error) {
-	tmp, err := os.CreateTemp(modelsRoot, ".download-*.tar.bz2")
+	return downloadPinned(ctx, modelsRoot, pinnedFile{URL: spec.URL, SHA256: spec.SHA256, Size: spec.Size}, progress)
+}
+
+func downloadPinned(ctx context.Context, dir string, file pinnedFile, progress func(done, total int64)) (string, error) {
+	tmp, err := os.CreateTemp(dir, ".download-*")
 	if err != nil {
 		return "", err
 	}
 	defer tmp.Close()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, spec.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URL, nil)
 	if err != nil {
 		os.Remove(tmp.Name())
 		return "", err
@@ -365,7 +523,7 @@ func downloadModel(ctx context.Context, modelsRoot string, spec modelSpec, progr
 
 	total := resp.ContentLength
 	if total <= 0 {
-		total = spec.Size
+		total = file.Size
 	}
 	hasher := sha256.New()
 	buf := make([]byte, 1<<20)
@@ -401,9 +559,9 @@ func downloadModel(ctx context.Context, modelsRoot string, spec modelSpec, progr
 		return "", err
 	}
 	sum := hex.EncodeToString(hasher.Sum(nil))
-	if sum != spec.SHA256 {
+	if sum != file.SHA256 {
 		os.Remove(tmp.Name())
-		return "", fmt.Errorf("model checksum mismatch: got %s, want %s", sum, spec.SHA256)
+		return "", fmt.Errorf("model checksum mismatch: got %s, want %s", sum, file.SHA256)
 	}
 	return tmp.Name(), nil
 }
