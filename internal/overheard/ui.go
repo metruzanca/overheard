@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -52,6 +53,19 @@ type ui struct {
 	micSel      uint32
 	systemSel   uint32
 	syncingDev  bool
+
+	modelSearch       *gtk.SearchEntry
+	downloadedGroup   *adw.PreferencesGroup
+	availableGroup    *adw.PreferencesGroup
+	langGroup         *adw.PreferencesGroup
+	langRow           *adw.ComboRow
+	modelView         modelsView
+	modelRows         map[string]*adw.ActionRow
+	modelButtons      map[string]*gtk.Button
+	downloadedRows    []*adw.ActionRow
+	availableRows     []*adw.ActionRow
+	lastModelDownload bool
+	syncingModel      bool
 
 	keep       []any
 	selected   *sessionSummary
@@ -411,7 +425,332 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	group.Add(&u.systemRow.Widget)
 
 	page.Add(group)
+
+	recognition := adw.NewPreferencesGroup()
+	recognition.SetTitle("Transcription models")
+	recognition.SetDescription("Select a model or download another. Accuracy and speed are rough guides; larger models trade speed for accuracy.")
+
+	u.modelSearch = gtk.NewSearchEntry()
+	u.modelSearch.SetPlaceholderText("Search models by name…")
+	var onSearch func(gtk.SearchEntry)
+	onSearch = func(gtk.SearchEntry) { u.refreshRecognition() }
+	u.modelSearch.ConnectSearchChanged(&onSearch)
+	u.keep = append(u.keep, &onSearch)
+	recognition.Add(&u.modelSearch.Widget)
+	page.Add(recognition)
+
+	u.downloadedGroup = adw.NewPreferencesGroup()
+	u.downloadedGroup.SetTitle("Downloaded models")
+	page.Add(u.downloadedGroup)
+
+	u.availableGroup = adw.NewPreferencesGroup()
+	u.availableGroup.SetTitle("Available to download")
+	page.Add(u.availableGroup)
+
+	u.langGroup = adw.NewPreferencesGroup()
+	u.langGroup.SetTitle("Language")
+	u.langRow = adw.NewComboRow()
+	u.langRow.SetTitle("Recognition language")
+	var onLang func(gobject.Object, uintptr)
+	onLang = func(gobject.Object, uintptr) { u.languageChanged() }
+	u.langRow.ConnectNotify(&onLang)
+	u.keep = append(u.keep, &onLang)
+	u.langGroup.Add(&u.langRow.Widget)
+	page.Add(u.langGroup)
 	return &page.Widget
+}
+
+// refreshRecognition rebuilds the model cards from the daemon.
+func (u *ui) refreshRecognition() {
+	if u.modelSearch == nil {
+		return
+	}
+	view, err := u.client.Models()
+	if err != nil {
+		u.showError("could not list models: " + err.Error())
+		return
+	}
+	u.modelView = view
+	for _, row := range u.downloadedRows {
+		u.downloadedGroup.Remove(&row.Widget)
+	}
+	for _, row := range u.availableRows {
+		u.availableGroup.Remove(&row.Widget)
+	}
+	u.downloadedRows = nil
+	u.availableRows = nil
+	u.modelRows = map[string]*adw.ActionRow{}
+	u.modelButtons = map[string]*gtk.Button{}
+
+	filter := strings.ToLower(strings.TrimSpace(u.modelSearch.GetText()))
+	downloaded, available := 0, 0
+	for _, m := range view.Models {
+		if filter != "" && !modelMatches(m, filter) {
+			continue
+		}
+		row := u.buildModelRow(view, m)
+		u.modelRows[m.ID] = row
+		if m.Installed {
+			u.downloadedGroup.Add(&row.Widget)
+			u.downloadedRows = append(u.downloadedRows, row)
+			downloaded++
+		} else {
+			u.availableGroup.Add(&row.Widget)
+			u.availableRows = append(u.availableRows, row)
+			available++
+		}
+	}
+	u.downloadedGroup.SetVisible(downloaded > 0)
+	u.availableGroup.SetVisible(available > 0)
+	u.fillLanguageCombo(view)
+	u.lastModelDownload = view.Download.Running
+}
+
+func (u *ui) buildModelRow(view modelsView, m modelView) *adw.ActionRow {
+	row := adw.NewActionRow()
+	row.SetTitle(m.Name)
+
+	size := m.Size
+	if m.Installed {
+		size = m.InstalledSize
+	}
+	sub := m.Description
+	if sub != "" {
+		sub += "\n"
+	}
+	sub += m.Languages + " · " + modelSizeLabel(size)
+	row.SetSubtitle(sub)
+	row.SetSubtitleLines(3)
+
+	stats := gtk.NewBox(gtk.OrientationVerticalValue, 4)
+	stats.SetValign(gtk.AlignCenterValue)
+	stats.Append(statBar("accuracy", m.Accuracy))
+	stats.Append(statBar("speed", m.Speed))
+	row.AddSuffix(&stats.Widget)
+
+	if m.ID == view.Selected {
+		row.AddSuffix(&badgeLabel("Active", true).Widget)
+	} else if m.Recommended {
+		row.AddSuffix(&badgeLabel("Recommended", false).Widget)
+	}
+
+	if m.Installed {
+		if m.ID != view.Selected {
+			btn := gtk.NewButtonFromIconName("user-trash-symbolic")
+			btn.SetTooltipText("Delete model")
+			btn.AddCssClass("flat")
+			var onDelete func(gtk.Button)
+			onDelete = func(gtk.Button) { u.confirmDeleteModel(m) }
+			btn.ConnectClicked(&onDelete)
+			u.keep = append(u.keep, &onDelete)
+			row.AddSuffix(&btn.Widget)
+		}
+	} else {
+		btn := gtk.NewButtonWithLabel("Download")
+		btn.AddCssClass("flat")
+		var onDownload func(gtk.Button)
+		onDownload = func(gtk.Button) { u.downloadModel(m.ID) }
+		btn.ConnectClicked(&onDownload)
+		u.keep = append(u.keep, &onDownload)
+		row.AddSuffix(&btn.Widget)
+		u.modelButtons[m.ID] = btn
+	}
+
+	var onActivated func(adw.ActionRow)
+	onActivated = func(adw.ActionRow) { u.activateModel(m) }
+	row.ConnectActivated(&onActivated)
+	u.keep = append(u.keep, &onActivated)
+	return row
+}
+
+func statBar(label string, value int) *gtk.Widget {
+	box := gtk.NewBox(gtk.OrientationHorizontalValue, 6)
+	cap := gtk.NewLabel(label)
+	cap.AddCssClass("caption")
+	cap.AddCssClass("dim-label")
+	cap.SetSizeRequest(56, -1)
+	cap.SetXalign(1)
+	bar := gtk.NewLevelBar()
+	bar.SetMinValue(0)
+	bar.SetMaxValue(5)
+	bar.SetValue(float64(value))
+	bar.SetMode(gtk.LevelBarModeDiscreteValue)
+	bar.SetSizeRequest(60, -1)
+	box.Append(&cap.Widget)
+	box.Append(&bar.Widget)
+	return &box.Widget
+}
+
+func badgeLabel(text string, accent bool) *gtk.Label {
+	label := gtk.NewLabel(text)
+	label.AddCssClass("caption")
+	if accent {
+		label.AddCssClass("accent")
+	} else {
+		label.AddCssClass("dim-label")
+	}
+	return label
+}
+
+func modelMatches(m modelView, filter string) bool {
+	return strings.Contains(strings.ToLower(m.Name), filter) ||
+		strings.Contains(strings.ToLower(m.Languages), filter) ||
+		strings.Contains(strings.ToLower(m.Description), filter)
+}
+
+// fillLanguageCombo shows the language picker for the active model.
+func (u *ui) fillLanguageCombo(view modelsView) {
+	var sel *modelView
+	for i := range view.Models {
+		if view.Models[i].ID == view.Selected {
+			sel = &view.Models[i]
+			break
+		}
+	}
+	if sel == nil || len(sel.Langs) == 0 {
+		u.langGroup.SetVisible(false)
+		return
+	}
+	u.langGroup.SetVisible(true)
+	labels := make([]string, 0, len(sel.Langs))
+	selIdx := uint32(0)
+	for i, l := range sel.Langs {
+		labels = append(labels, l.Name)
+		if l.Code == view.Language {
+			selIdx = uint32(i)
+		}
+	}
+	u.syncingModel = true
+	lst := gtk.NewStringList(labels)
+	u.langRow.SetModel(lst)
+	lst.Unref()
+	u.langRow.SetSelected(selIdx)
+	u.syncingModel = false
+}
+
+func (u *ui) languageChanged() {
+	if u.syncingModel || u.langRow == nil || !u.langGroup.GetVisible() {
+		return
+	}
+	id := u.modelView.Selected
+	lang := u.selectedLangForRow()
+	go func() {
+		if err := u.client.SetModel(id, lang); err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+		}
+	}()
+}
+
+func (u *ui) selectedLangForRow() string {
+	var sel *modelView
+	for i := range u.modelView.Models {
+		if u.modelView.Models[i].ID == u.modelView.Selected {
+			sel = &u.modelView.Models[i]
+			break
+		}
+	}
+	if sel == nil {
+		return ""
+	}
+	idx := u.langRow.GetSelected()
+	if int(idx) >= len(sel.Langs) {
+		return ""
+	}
+	return sel.Langs[idx].Code
+}
+
+func (u *ui) activateModel(m modelView) {
+	if m.ID == u.modelView.Selected {
+		return
+	}
+	if !m.Installed {
+		u.downloadModel(m.ID)
+		return
+	}
+	lang := languageFor(m, u.modelView.Language)
+	go func() {
+		if err := u.client.SetModel(m.ID, lang); err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+			return
+		}
+		u.idle(func() { u.refreshRecognition() })
+	}()
+}
+
+func languageFor(m modelView, want string) string {
+	for _, l := range m.Langs {
+		if l.Code == want {
+			return want
+		}
+	}
+	if len(m.Langs) > 0 {
+		return m.Langs[0].Code
+	}
+	return ""
+}
+
+func (u *ui) downloadModel(id string) {
+	go func() {
+		if err := u.client.DownloadModel(id); err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+			return
+		}
+		u.idle(func() { u.refreshRecognition() })
+	}()
+}
+
+func (u *ui) updateModelProgress() {
+	if u.modelSearch == nil {
+		return
+	}
+	view, err := u.client.Models()
+	if err != nil {
+		return
+	}
+	u.modelView = view
+	if view.Download.Running {
+		if row := u.modelRows[view.Download.ID]; row != nil {
+			row.SetSubtitle(fmt.Sprintf("Downloading %d%%", int(view.Download.Progress*100)))
+		}
+		if btn := u.modelButtons[view.Download.ID]; btn != nil {
+			btn.SetLabel(fmt.Sprintf("%d%%", int(view.Download.Progress*100)))
+			btn.SetSensitive(false)
+		}
+	}
+	if u.lastModelDownload && !view.Download.Running {
+		u.refreshRecognition()
+		return
+	}
+	u.lastModelDownload = view.Download.Running
+}
+
+func (u *ui) confirmDeleteModel(m modelView) {
+	dialog := adw.NewMessageDialog(&u.win.Window,
+		"Delete model?",
+		m.Name+" will be removed from disk. You can download it again later.")
+	dialog.AddResponse("cancel", "Cancel")
+	dialog.AddResponse("delete", "Delete")
+	dialog.SetResponseAppearance("delete", adw.ResponseDestructiveValue)
+	dialog.SetDefaultResponse("cancel")
+	dialog.SetCloseResponse("cancel")
+	dialog.SetModal(true)
+	dialog.SetTransientFor(&u.win.Window)
+
+	var onResponse func(adw.MessageDialog, string)
+	onResponse = func(_ adw.MessageDialog, id string) {
+		dialog.Close()
+		if id != "delete" {
+			return
+		}
+		if err := u.client.DeleteModel(m.ID); err != nil {
+			u.showError(err.Error())
+			return
+		}
+		u.refreshRecognition()
+	}
+	dialog.ConnectResponse(&onResponse)
+	u.keep = append(u.keep, &onResponse, dialog)
+	dialog.Present()
 }
 
 func (u *ui) refreshSettingsPage() {
@@ -441,6 +780,8 @@ func (u *ui) refreshSettingsPage() {
 	u.micSel = u.fillDeviceCombo(u.micRow, u.micDevices, st.MicSource, dl.DefaultSource)
 	u.systemSel = u.fillDeviceCombo(u.systemRow, u.sinkDevices, st.SystemSink, dl.DefaultSink)
 	u.syncingDev = false
+
+	u.refreshRecognition()
 }
 
 // fillDeviceCombo rebuilds one combo. Index 0 is Automatic; the rest map to
@@ -558,6 +899,9 @@ func (u *ui) tick() {
 	}
 	if u.ticks%4 == 0 && u.stack.GetVisibleChildName() == "sessions" {
 		u.refreshSessions()
+	}
+	if u.stack.GetVisibleChildName() == "settings" && u.ticks%2 == 0 {
+		u.updateModelProgress()
 	}
 }
 

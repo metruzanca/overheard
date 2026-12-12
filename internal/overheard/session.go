@@ -94,7 +94,6 @@ func createSession(root string) (*session, error) {
 		ID:        id,
 		StartedAt: now,
 		Status:    statusRecording,
-		Model:     modelName,
 	}}
 	if err := s.save(); err != nil {
 		return nil, err
@@ -181,6 +180,13 @@ func (s *session) setStatus(status, errMsg string) {
 	defer s.mu.Unlock()
 	s.Manifest.Status = status
 	s.Manifest.Error = errMsg
+	_ = s.saveLocked()
+}
+
+func (s *session) setModel(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Manifest.Model = id
 	_ = s.saveLocked()
 }
 

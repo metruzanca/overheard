@@ -12,7 +12,7 @@ flatpak remote-add --if-not-exists --user overheard https://metruzanca.github.io
 flatpak install --user overheard io.github.metruzanca.Overheard
 ```
 
-Updates arrive through `flatpak update` and GNOME Software. The speech model (about 500 MB) is downloaded on first Start and verified with a pinned SHA-256.
+Updates arrive through `flatpak update` and GNOME Software. Speech models are chosen and downloaded in Settings and verified with pinned SHA-256 checksums. The default, Parakeet Unified EN 0.6B, is about 500 MB.
 
 The Flatpak also installs the command line interface on your `PATH` as
 `io.github.metruzanca.Overheard`. Link it to the shorter name if you like:
@@ -28,6 +28,8 @@ Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Start
 Quitting from the tray while recording saves the audio for later transcription. Closing the window does not touch the recording; the daemon keeps it running.
 
 The Settings page pins a microphone and a system output. Automatic follows the desktop defaults; a chosen device takes effect from the next part, even mid-recording. Monitor sources are hidden from the microphone list because they are system audio.
+
+Transcription models live on the same page. Each card shows a description, an accuracy and speed guide, its languages, and the size on disk or to download. Parakeet is English only; Whisper Base and Whisper Small cover about 99 languages with automatic detection; SenseVoice covers Chinese, English, Japanese, Korean and Cantonese. Downloading a model does not switch to it; select a downloaded card to make it active. Multilingual models also expose a language picker, with automatic detection as the default.
 
 In the Sessions page, select a session to read it and play it back. The same pane can open its folder, retry an unfinished transcription, or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted.
 
@@ -58,12 +60,16 @@ the desktop uses a localized name. Override the root with `--sessions-dir` or
 overheard list                   # sessions, newest first
 overheard show <session>         # metadata and transcript
 overheard path <session>         # session directory
+overheard models                 # available speech models and install state
 overheard record --duration 30s  # record without opening the window
 overheard transcribe <session>   # run transcription again
 overheard version
 
 overheard list --json            # machine-readable output
 overheard show <session> --json
+
+overheard record --model sensevoice-small --language zh --duration 30s
+overheard transcribe <session> --model whisper-base --language en
 ```
 
 Use the session ID or a session directory path. From the Flatpak, run the
@@ -72,14 +78,15 @@ exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 ## How it works
 
 - Capture goes through the PulseAudio compatibility layer. The mic is `@DEFAULT_SOURCE@` and the system track is the default sink's `.monitor` source, both recorded with `parec`. PipeWire does not expose those monitor nodes to `pw-record`.
-- The tray daemon (`overheardd`) owns recording and the tray icon and links no GTK. The window (`overheard`) is a separate process that talks to it over D-Bus, so closing the window returns its memory while recording continues.- Both defaults are polled once a second through `pactl`. A change rotates a part and keeps the session going.
+- The tray daemon (`overheardd`) owns recording and the tray icon and links no GTK. The window (`overheard`) is a separate process that talks to it over D-Bus, so closing the window returns its memory while recording continues.
+- Both defaults are polled once a second through `pactl`. A change rotates a part and keeps the session going.
 - Parts are raw 48 kHz stereo PCM until Stop, then assembled with silence gaps into one timeline per track.
 - ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition.
 - sherpa-onnx decodes each track, tokens are grouped into segments at pauses and sentence boundaries, and both tracks are merged by timestamp.
 
 ## Known limits
 
-- English only, because of the chosen model.
+- The default model is English only. Choose a Whisper or SenseVoice model in Settings for other languages.
 - Use headphones. With speakers, the mic records the system audio too and words appear twice.
 - Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time.
 - The intermediate WAV has a 4 GB limit, roughly six hours per session.

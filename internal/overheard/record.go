@@ -22,7 +22,7 @@ func (a *App) Record(d time.Duration) error {
 	var last string
 	progress := progressPrinter(&last)
 
-	m, err := ensureModel(a.ctx, a.modelsDir, nil)
+	m, err := a.ensureModelFor(a.selectedModel(), a.selectedLanguage(), nil)
 	if err != nil {
 		return err
 	}
@@ -30,6 +30,7 @@ func (a *App) Record(d time.Duration) error {
 	if err != nil {
 		return err
 	}
+	s.setModel(m.Spec.ID)
 	r := newRecorder(s)
 	r.resolve = a.resolveTargets
 	if err := r.start(a.ctx); err != nil {
@@ -76,7 +77,7 @@ func (a *App) Transcribe(dir string) error {
 	if err != nil {
 		return err
 	}
-	m, err := ensureModel(a.ctx, a.modelsDir, nil)
+	m, err := a.ensureModelFor(a.selectedModel(), a.selectedLanguage(), nil)
 	if err != nil {
 		return err
 	}

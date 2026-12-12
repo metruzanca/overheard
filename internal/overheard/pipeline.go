@@ -88,6 +88,7 @@ func finalizeSession(ctx context.Context, s *session, parts []*part, m modelSet,
 // interrupted.
 func transcribeSession(ctx context.Context, s *session, m modelSet, progress progressFunc) error {
 	s.setStatus(statusTranscribing, "")
+	s.setModel(m.Spec.ID)
 	work := workDir(s.Dir)
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		return failSession(s, err)
@@ -125,7 +126,7 @@ func transcribeSession(ctx context.Context, s *session, m modelSet, progress pro
 		StartedAt:  started,
 		EndedAt:    ended,
 		DurationMs: s.Manifest.DurationMs,
-		Model:      modelName,
+		Model:      m.Spec.ID,
 		Segments:   mergeSegments(byOrigin),
 	}
 	for _, origin := range origins {

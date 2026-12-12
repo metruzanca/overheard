@@ -11,6 +11,8 @@ type settings struct {
 	OpenOnStartup bool   `json:"open_on_startup"`
 	MicSource     string `json:"mic_source,omitempty"`
 	SystemSink    string `json:"system_sink,omitempty"`
+	ModelID       string `json:"model_id,omitempty"`
+	Language      string `json:"language,omitempty"`
 }
 
 func settingsPath() (string, error) {

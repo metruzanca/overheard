@@ -51,6 +51,12 @@ type App struct {
 	system   DeviceStatus
 	cfg      settings
 
+	modelMu  sync.Mutex
+	dlMu     sync.Mutex
+	dlGen    uint64
+	dlCancel context.CancelFunc
+	dlState  modelDownloadState
+
 	shutdownOnce sync.Once
 }
 
@@ -153,7 +159,8 @@ func (a *App) start() {
 		a.mu.Unlock()
 	}
 
-	m, err := ensureModel(a.ctx, a.modelsDir, func(done, total int64) {
+	spec := a.selectedModel()
+	m, err := a.ensureModelFor(spec, a.selectedLanguage(), func(done, total int64) {
 		a.setProgress(float64(done)/float64(total), fmt.Sprintf("Downloading model, %d%%", 100*done/total))
 	})
 	if err != nil {
@@ -165,6 +172,7 @@ func (a *App) start() {
 		a.finishStart(err)
 		return
 	}
+	s.setModel(m.Spec.ID)
 
 	r := newRecorder(s)
 	r.resolve = a.resolveTargets
@@ -282,7 +290,7 @@ func (a *App) retry(dir string) {
 			a.setError(err)
 			return
 		}
-		m, err := ensureModel(a.ctx, a.modelsDir, nil)
+		m, err := a.ensureModelFor(a.selectedModel(), a.selectedLanguage(), nil)
 		if err != nil {
 			a.setError(err)
 			return

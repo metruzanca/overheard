@@ -72,6 +72,7 @@ that wrapper to a shorter name for convenience:
 		newPathCommand(opts),
 		newRecordCommand(opts),
 		newTranscribeCommand(opts),
+		newModelsCommand(opts),
 		newGUICommand(opts),
 		newVersionCommand(),
 	)
@@ -150,6 +151,7 @@ func newPathCommand(opts *cliOptions) *cobra.Command {
 }
 
 func newRecordCommand(opts *cliOptions) *cobra.Command {
+	var model, language string
 	cmd := &cobra.Command{
 		Use:   "record",
 		Short: "Record and transcribe without opening the window",
@@ -159,15 +161,22 @@ func newRecordCommand(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir).Record(duration)
+			app := NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir)
+			if err := app.applyModelFlags(model, language); err != nil {
+				return err
+			}
+			return app.Record(duration)
 		},
 	}
 	cmd.Flags().Duration("duration", 30*time.Second, "how long to record")
+	cmd.Flags().StringVar(&model, "model", "", "speech model id (see `overheard models`)")
+	cmd.Flags().StringVar(&language, "language", "", "language code for multilingual models, empty for auto")
 	return cmd
 }
 
 func newTranscribeCommand(opts *cliOptions) *cobra.Command {
-	return &cobra.Command{
+	var model, language string
+	cmd := &cobra.Command{
 		Use:   "transcribe <session>",
 		Short: "Run transcription again for a session",
 		Args:  cobra.ExactArgs(1),
@@ -176,7 +185,34 @@ func newTranscribeCommand(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir).Transcribe(dir)
+			app := NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir)
+			if err := app.applyModelFlags(model, language); err != nil {
+				return err
+			}
+			return app.Transcribe(dir)
+		},
+	}
+	cmd.Flags().StringVar(&model, "model", "", "speech model id (see `overheard models`)")
+	cmd.Flags().StringVar(&language, "language", "", "language code for multilingual models, empty for auto")
+	return cmd
+}
+
+func newModelsCommand(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "models",
+		Short: "List available speech models",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "ID\tLANGUAGES\tSIZE\tINSTALLED")
+			for _, m := range modelCatalog {
+				installed := "no"
+				if m.ready(m.dir(opts.modelsDir)) {
+					installed = "yes"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.ID, m.Languages, modelSizeLabel(m.Size), installed)
+			}
+			return w.Flush()
 		},
 	}
 }

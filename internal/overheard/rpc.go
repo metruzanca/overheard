@@ -86,6 +86,35 @@ func (s *rpcServer) SetDevices(mic, system string) *dbus.Error {
 	return nil
 }
 
+func (s *rpcServer) Models() (string, *dbus.Error) {
+	raw, err := json.Marshal(s.app.modelsView())
+	if err != nil {
+		return "", dbus.MakeFailedError(err)
+	}
+	return string(raw), nil
+}
+
+func (s *rpcServer) SetModel(id, language string) *dbus.Error {
+	if err := s.app.setModel(id, language); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
+func (s *rpcServer) DownloadModel(id string) *dbus.Error {
+	if err := s.app.downloadModelForUI(id); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
+func (s *rpcServer) DeleteModel(id string) *dbus.Error {
+	if err := s.app.deleteModel(id); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
 func (s *rpcServer) Quit() *dbus.Error {
 	// Answer the call first; shutting the recorder down can take a moment.
 	go func() {
@@ -192,6 +221,30 @@ func (c *rpcClient) Settings() (settings, error) {
 
 func (c *rpcClient) SetDevices(mic, system string) error {
 	return c.obj.Call(daemonIface+".SetDevices", 0, mic, system).Err
+}
+
+func (c *rpcClient) Models() (modelsView, error) {
+	var raw string
+	if err := c.obj.Call(daemonIface+".Models", 0).Store(&raw); err != nil {
+		return modelsView{}, err
+	}
+	var view modelsView
+	if err := json.Unmarshal([]byte(raw), &view); err != nil {
+		return modelsView{}, err
+	}
+	return view, nil
+}
+
+func (c *rpcClient) SetModel(id, language string) error {
+	return c.obj.Call(daemonIface+".SetModel", 0, id, language).Err
+}
+
+func (c *rpcClient) DownloadModel(id string) error {
+	return c.obj.Call(daemonIface+".DownloadModel", 0, id).Err
+}
+
+func (c *rpcClient) DeleteModel(id string) error {
+	return c.obj.Call(daemonIface+".DeleteModel", 0, id).Err
 }
 
 func (c *rpcClient) Quit() error {

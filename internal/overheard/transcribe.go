@@ -3,8 +3,11 @@ package overheard
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -30,15 +33,7 @@ type sherpaResult struct {
 // sherpaCmd builds the decoder process. It is a variable so tests can
 // substitute a stub for the real CLI.
 var sherpaCmd = func(ctx context.Context, m modelSet, wav string, threads int) *exec.Cmd {
-	return exec.CommandContext(ctx, "sherpa-onnx-offline",
-		"--encoder="+m.Encoder,
-		"--decoder="+m.Decoder,
-		"--joiner="+m.Joiner,
-		"--tokens="+m.Tokens,
-		"--model-type=nemo_transducer",
-		"--num-threads="+fmt.Sprint(threads),
-		wav,
-	)
+	return m.command(ctx, wav, threads)
 }
 
 // transcribeTrack decodes one 16 kHz mono WAV and returns timestamped
@@ -78,7 +73,85 @@ func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int) (
 	if !found {
 		return nil, withCommandOutput(fmt.Errorf("sherpa-onnx produced no recognisable result"), stderr.String())
 	}
-	return segmentsFromTokens(result.Tokens, result.Timestamps), nil
+	segs := segmentsFromTokens(result.Tokens, result.Timestamps)
+	if len(segs) == 0 && strings.TrimSpace(result.Text) != "" {
+		// SenseVoice and some other models return text without token
+		// timestamps. Split it into sentences and spread them over the track.
+		segs = segmentsFromText(result.Text, wavDurationMs(wav))
+	}
+	return segs, nil
+}
+
+// wavDurationMs reads the data chunk size of a 16 kHz mono s16 WAV.
+func wavDurationMs(path string) int64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	var hdr [12]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return 0
+	}
+	for {
+		var chunk [8]byte
+		if _, err := io.ReadFull(f, chunk[:]); err != nil {
+			return 0
+		}
+		size := int64(binary.LittleEndian.Uint32(chunk[4:8]))
+		if string(chunk[0:4]) == "data" {
+			return size * 1000 / (16000 * 2)
+		}
+		if _, err := f.Seek(size+size%2, io.SeekCurrent); err != nil {
+			return 0
+		}
+	}
+}
+
+// segmentsFromText is the fallback for models that do not report token
+// timestamps. Sentences are sized proportionally by character count.
+func segmentsFromText(text string, durationMs int64) []segment {
+	parts := splitSentences(text)
+	total := 0
+	for _, p := range parts {
+		total += utf8.RuneCountInString(p)
+	}
+	if total == 0 {
+		return nil
+	}
+	if durationMs <= 0 {
+		durationMs = int64(total) * 60
+	}
+	var segs []segment
+	var start int64
+	for i, p := range parts {
+		n := utf8.RuneCountInString(p)
+		end := start + int64(float64(durationMs)*float64(n)/float64(total))
+		if i == len(parts)-1 {
+			end = durationMs
+		}
+		segs = append(segs, segment{StartMs: start, EndMs: end, Text: p})
+		start = end
+	}
+	return segs
+}
+
+func splitSentences(text string) []string {
+	var out []string
+	var b strings.Builder
+	for _, r := range text {
+		b.WriteRune(r)
+		if strings.ContainsRune(".!?。！？\n", r) {
+			if s := strings.TrimSpace(b.String()); s != "" {
+				out = append(out, s)
+			}
+			b.Reset()
+		}
+	}
+	if s := strings.TrimSpace(b.String()); s != "" {
+		out = append(out, s)
+	}
+	return out
 }
 
 // withCommandOutput appends the tail of a process's stderr so a failure can
@@ -109,7 +182,7 @@ func isPunctuationToken(tok string) bool {
 		return false
 	}
 	for _, r := range trimmed {
-		if !strings.ContainsRune(".,?!;:\u2014\u2013-", r) {
+		if !strings.ContainsRune(".,?!;:\u2014\u2013-。！？、；：…", r) {
 			return false
 		}
 	}
@@ -189,7 +262,7 @@ func segmentsFromTokens(tokens []string, times []float64) []segment {
 		text.WriteString(tok)
 		endMs = end
 		trimmed := strings.TrimSpace(tok)
-		prevSentenceEnd = trimmed != "" && strings.ContainsAny(trimmed[len(trimmed)-1:], ".?!")
+		prevSentenceEnd = trimmed != "" && strings.ContainsAny(trimmed[len(trimmed)-1:], ".?!。！？")
 	}
 	flush()
 	return segs
