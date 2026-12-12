@@ -34,17 +34,18 @@ type ui struct {
 	progress     *gtk.ProgressBar
 	progressText *gtk.Label
 
-	stack     *adw.ViewStack
-	list      *gtk.ListBox
-	rows      []sessionSummary
-	title     *gtk.Label
-	buffer    *gtk.TextBuffer
-	mediaSlot *gtk.Box
-	controls  *gtk.MediaControls
-	media     *gtk.MediaFile
-	reveal    *gtk.Button
-	retry     *gtk.Button
-	delete    *gtk.Button
+	stack      *adw.ViewStack
+	list       *gtk.ListBox
+	rows       []sessionSummary
+	title      *gtk.Label
+	buffer     *gtk.TextBuffer
+	modelLabel *gtk.Label
+	mediaSlot  *gtk.Box
+	controls   *gtk.MediaControls
+	media      *gtk.MediaFile
+	reveal     *gtk.Button
+	retry      *gtk.Button
+	delete     *gtk.Button
 
 	micRow      *adw.ComboRow
 	systemRow   *adw.ComboRow
@@ -331,6 +332,12 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.title.SetEllipsize(pango.EllipsizeEndValue)
 	detail.Append(&u.title.Widget)
 
+	u.modelLabel = gtk.NewLabel("")
+	u.modelLabel.AddCssClass("caption")
+	u.modelLabel.AddCssClass("dim-label")
+	u.modelLabel.SetXalign(0)
+	detail.Append(&u.modelLabel.Widget)
+
 	// The media controls are built for the first playable session and then
 	// reused. Switching pages releases their stream.
 	u.mediaSlot = gtk.NewBox(gtk.OrientationVerticalValue, 0)
@@ -369,12 +376,7 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	var onRetry func(gtk.Button)
 	onRetry = func(gtk.Button) {
 		if u.selected != nil {
-			dir := u.selected.Dir
-			go func() {
-				if err := u.client.Retry(dir); err != nil {
-					u.idle(func() { u.showError(err.Error()) })
-				}
-			}()
+			u.promptRetranscribe()
 		}
 	}
 	u.keep = append(u.keep, &onRetry)
@@ -1074,6 +1076,7 @@ func (u *ui) clearDetail() {
 	u.renderedSt = ""
 	u.releaseMedia()
 	u.title.SetLabel("Select a session")
+	u.modelLabel.SetLabel("")
 	u.buffer.SetText("", -1)
 	u.retry.SetVisible(false)
 	u.reveal.SetVisible(false)
@@ -1186,8 +1189,16 @@ func (u *ui) selectRow(index int) {
 // playback or re-render the same text twice.
 func (u *ui) showDetail(s sessionSummary) {
 	u.title.SetLabel(s.StartedAt.Format("2006-01-02 15:04"))
+	u.modelLabel.SetLabel(sessionModelLabel(s.Model))
 	u.reveal.SetVisible(true)
-	u.retry.SetVisible(s.Status != statusDone || !s.HasText)
+	u.retry.SetVisible(s.HasAudio)
+	if s.Status == statusDone && s.HasText {
+		u.retry.SetLabel("Re-transcribe")
+		u.retry.SetTooltipText("Run transcription again with another model")
+	} else {
+		u.retry.SetLabel("Transcribe")
+		u.retry.SetTooltipText("Transcribe this session")
+	}
 	u.delete.SetVisible(true)
 	if ok, why, err := u.client.CanDelete(s.Dir); err != nil {
 		u.delete.SetSensitive(true)
@@ -1230,8 +1241,130 @@ func (u *ui) showDetail(s sessionSummary) {
 	}
 }
 
+func sessionModelLabel(id string) string {
+	if id == "" {
+		return "Model: not recorded"
+	}
+	if m, ok := modelByID(id); ok {
+		return "Model: " + m.Name
+	}
+	return "Model: " + id
+}
+
+// promptRetranscribe asks which installed model to use for a session. The new
+// transcript replaces the current one.
+func (u *ui) promptRetranscribe() {
+	if u.selected == nil {
+		return
+	}
+	s := *u.selected
+	view, err := u.client.Models()
+	if err != nil {
+		u.showError("could not list models: " + err.Error())
+		return
+	}
+	var installed []modelView
+	for _, m := range view.Models {
+		if m.Installed {
+			installed = append(installed, m)
+		}
+	}
+	if len(installed) == 0 {
+		u.showError("Download a speech model in Settings first.")
+		return
+	}
+
+	title := "Re-transcribe session"
+	desc := "Choose a model. The new transcript replaces the current one."
+	if s.Status != statusDone || !s.HasText {
+		title = "Transcribe session"
+		desc = "Choose a model for this session."
+	}
+	dialog := adw.NewMessageDialog(&u.win.Window, title, desc)
+	dialog.AddResponse("cancel", "Cancel")
+	dialog.AddResponse("run", "Transcribe")
+	dialog.SetResponseAppearance("run", adw.ResponseSuggestedValue)
+	dialog.SetDefaultResponse("run")
+	dialog.SetCloseResponse("cancel")
+	dialog.SetModal(true)
+	dialog.SetTransientFor(&u.win.Window)
+
+	box := gtk.NewBox(gtk.OrientationVerticalValue, 12)
+	modelRow := adw.NewComboRow()
+	modelRow.SetTitle("Model")
+	labels := make([]string, 0, len(installed))
+	selected := 0
+	for i, m := range installed {
+		labels = append(labels, m.Name)
+		if m.ID == s.Model || (s.Model == "" && m.ID == view.Selected) {
+			selected = i
+		}
+	}
+	modelList := gtk.NewStringList(labels)
+	modelRow.SetModel(modelList)
+	modelList.Unref()
+	modelRow.SetSelected(uint32(selected))
+	box.Append(&modelRow.Widget)
+
+	langRow := adw.NewComboRow()
+	langRow.SetTitle("Language")
+	box.Append(&langRow.Widget)
+
+	fillLang := func(idx int) {
+		if idx < 0 || idx >= len(installed) {
+			return
+		}
+		m := installed[idx]
+		if len(m.Langs) == 0 {
+			langRow.SetVisible(false)
+			return
+		}
+		langs := make([]string, 0, len(m.Langs))
+		for _, l := range m.Langs {
+			langs = append(langs, l.Name)
+		}
+		langRow.SetVisible(true)
+		lst := gtk.NewStringList(langs)
+		langRow.SetModel(lst)
+		lst.Unref()
+		langRow.SetSelected(0)
+	}
+	fillLang(selected)
+
+	var onModel func(gobject.Object, uintptr)
+	onModel = func(gobject.Object, uintptr) { fillLang(int(modelRow.GetSelected())) }
+	modelRow.ConnectNotify(&onModel)
+
+	var onResponse func(adw.MessageDialog, string)
+	onResponse = func(_ adw.MessageDialog, id string) {
+		dialog.Close()
+		if id != "run" {
+			return
+		}
+		idx := int(modelRow.GetSelected())
+		if idx < 0 || idx >= len(installed) {
+			return
+		}
+		m := installed[idx]
+		lang := ""
+		if langRow.GetVisible() {
+			li := int(langRow.GetSelected())
+			if li >= 0 && li < len(m.Langs) {
+				lang = m.Langs[li].Code
+			}
+		}
+		go func() {
+			if err := u.client.Retranscribe(s.Dir, m.ID, lang); err != nil {
+				u.idle(func() { u.showError(err.Error()) })
+			}
+		}()
+	}
+	dialog.ConnectResponse(&onResponse)
+	dialog.SetExtraChild(&box.Widget)
+	u.keep = append(u.keep, &onModel, &onResponse, dialog)
+	dialog.Present()
+}
+
 func (u *ui) present() {
 	u.win.Present()
 }
-
-func (u *ui) winWidget() *adw.ApplicationWindow { return u.win }

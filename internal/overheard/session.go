@@ -243,6 +243,7 @@ type sessionSummary struct {
 	Status     string    `json:"status"`
 	Error      string    `json:"error,omitempty"`
 	Snippet    string    `json:"snippet,omitempty"`
+	Model      string    `json:"model,omitempty"`
 	HasAudio   bool      `json:"has_audio"`
 	HasText    bool      `json:"has_text"`
 }
@@ -277,10 +278,14 @@ func loadSessions(root string) ([]sessionSummary, error) {
 			DurationMs: s.Manifest.DurationMs,
 			Status:     s.Manifest.Status,
 			Error:      s.Manifest.Error,
+			Model:      s.Manifest.Model,
 		}
 		if _, err := os.Stat(filepath.Join(dir, "transcript.json")); err == nil {
 			sum.HasText = true
 			if t, err := readTranscript(filepath.Join(dir, "transcript.json")); err == nil {
+				if sum.Model == "" {
+					sum.Model = t.Model
+				}
 				for _, seg := range t.Segments {
 					if seg.Text != "" {
 						sum.Snippet = seg.Text

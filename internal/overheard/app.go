@@ -262,9 +262,22 @@ func (a *App) toggle() {
 	}
 }
 
-// retry re-runs the pipeline for an unfinished session. It handles both
-// "audio was never finalized" and "audio is fine but transcription failed".
+// retry re-runs the pipeline for an unfinished session with the active model.
 func (a *App) retry(dir string) {
+	a.retryWith(dir, a.selectedModel(), a.selectedLanguage())
+}
+
+// retranscribe re-runs a session with an explicit model, without changing the
+// active selection.
+func (a *App) retranscribe(dir, modelID, language string) {
+	spec, ok := modelByID(modelID)
+	if !ok {
+		spec = a.selectedModel()
+	}
+	a.retryWith(dir, spec, language)
+}
+
+func (a *App) retryWith(dir string, spec modelSpec, language string) {
 	a.mu.Lock()
 	if a.busy || a.rec != nil {
 		a.mu.Unlock()
@@ -290,7 +303,7 @@ func (a *App) retry(dir string) {
 			a.setError(err)
 			return
 		}
-		m, err := a.ensureModelFor(a.selectedModel(), a.selectedLanguage(), nil)
+		m, err := a.ensureModelFor(spec, language, nil)
 		if err != nil {
 			a.setError(err)
 			return

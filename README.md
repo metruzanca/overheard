@@ -31,7 +31,7 @@ The Settings page pins a microphone and a system output. Automatic follows the d
 
 Transcription models live on the same page. Each card shows a description, an accuracy and speed guide, its languages, and the size on disk or to download. Parakeet is English only; Whisper Base and Whisper Small cover about 99 languages with automatic detection; SenseVoice covers Chinese, English, Japanese, Korean and Cantonese. Downloading a model does not switch to it; select a downloaded card to make it active. Multilingual models also expose a language picker, with automatic detection as the default.
 
-In the Sessions page, select a session to read it and play it back. The same pane can open its folder, retry an unfinished transcription, or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted.
+In the Sessions page, select a session to read it and play it back. The pane shows which model produced the transcript. Re-transcribe opens a model picker and runs the recording through another installed model; the new transcript replaces the current one, so you can compare models on real audio. The same pane can open its folder or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted.
 
 ## Layout
 

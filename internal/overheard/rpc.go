@@ -47,6 +47,11 @@ func (s *rpcServer) Retry(dir string) *dbus.Error {
 	return nil
 }
 
+func (s *rpcServer) Retranscribe(dir, modelID, language string) *dbus.Error {
+	s.app.retranscribe(dir, modelID, language)
+	return nil
+}
+
 func (s *rpcServer) Delete(dir string) *dbus.Error {
 	if err := s.app.deleteSession(dir); err != nil {
 		return dbus.MakeFailedError(err)
@@ -180,6 +185,10 @@ func (c *rpcClient) Stop() error {
 
 func (c *rpcClient) Retry(dir string) error {
 	return c.obj.Call(daemonIface+".Retry", 0, dir).Err
+}
+
+func (c *rpcClient) Retranscribe(dir, modelID, language string) error {
+	return c.obj.Call(daemonIface+".Retranscribe", 0, dir, modelID, language).Err
 }
 
 func (c *rpcClient) Delete(dir string) error {
