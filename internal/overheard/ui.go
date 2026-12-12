@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -507,16 +508,11 @@ func (u *ui) buildModelRow(view modelsView, m modelView) *adw.ActionRow {
 	if m.Recommendation != "" {
 		sub = "Recommended for " + m.Recommendation + " · " + sub
 	}
-	sub += "\n" + m.Languages + " · " + modelSizeLabel(size)
+	sub += "\n" + m.Languages + " · " + modelSizeLabel(size) +
+		" · speed " + dotRating(m.Speed) + " · accuracy " + dotRating(m.Accuracy)
 	row.SetSubtitle(sub)
 	row.SetSubtitleLines(3)
-
-	stats := gtk.NewLabel(fmt.Sprintf("Acc %d/5 · Spd %d/5", m.Accuracy, m.Speed))
-	stats.AddCssClass("caption")
-	stats.AddCssClass("dim-label")
-	stats.SetSizeRequest(110, -1)
-	stats.SetTooltipText(fmt.Sprintf("Accuracy %d of 5, speed %d of 5", m.Accuracy, m.Speed))
-	row.AddSuffix(&stats.Widget)
+	row.SetTooltipText(fmt.Sprintf("Speed %d of 5, accuracy %d of 5", m.Speed, m.Accuracy))
 
 	if m.Installed {
 		use := gtk.NewButtonWithLabel("Use")
@@ -680,6 +676,16 @@ func (u *ui) setActiveModel(id string) {
 		}
 	}
 	u.fillLanguageCombo(u.modelView)
+}
+
+func dotRating(value int) string {
+	if value < 0 {
+		value = 0
+	}
+	if value > 5 {
+		value = 5
+	}
+	return strings.Repeat("●", value) + strings.Repeat("○", 5-value)
 }
 
 func languageFor(m modelView, want string) string {
