@@ -1,0 +1,41 @@
+[tools]
+go = "1.27.3"
+
+[tasks.check]
+description = "Format, vet and test both builds"
+run = '''
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+nix-shell --run 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+go vet ./...
+go test ./...
+go vet -tags daemon ./...
+go test -tags daemon ./...'
+'''
+
+[tasks.build]
+description = "Build the window and tray daemon binaries"
+run = '''
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+go build ./...
+go build -tags daemon ./...
+'''
+
+[tasks.build-flatpak]
+alias = "install"
+description = "Build and install the local Flatpak. Set BRANCH=dev to install another branch"
+run = '''
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+branch="${BRANCH:-stable}"
+# flatpak-builder rewrites exported icons; an old read-only file blocks cp.
+chmod -R u+w "${HOME}/.local/share/flatpak/exports" 2>/dev/null || true
+nix shell nixpkgs#flatpak-builder nixpkgs#appstream -c flatpak-builder \
+  --user --install --force-clean --disable-rofiles-fuse \
+  --default-branch="${branch}" \
+  --state-dir="${PWD}/.flatpak-builder" \
+  "${PWD}/.flatpak-builder/build" \
+  flatpak/io.github.metruzanca.Overheard.yml
+echo "Installed on branch ${branch}. Restart: flatpak kill io.github.metruzanca.Overheard"
+'''
