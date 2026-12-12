@@ -538,6 +538,15 @@ func (u *ui) buildModelRow(view modelsView, m modelView) *adw.ActionRow {
 
 	if m.Installed {
 		if m.ID != view.Selected {
+			use := gtk.NewButtonWithLabel("Use")
+			use.AddCssClass("suggested-action")
+			use.SetTooltipText("Make this the active model")
+			var onUse func(gtk.Button)
+			onUse = func(gtk.Button) { u.activateModel(m) }
+			use.ConnectClicked(&onUse)
+			u.keep = append(u.keep, &onUse)
+			row.AddSuffix(&use.Widget)
+
 			btn := gtk.NewButtonFromIconName("user-trash-symbolic")
 			btn.SetTooltipText("Delete model")
 			btn.AddCssClass("flat")
