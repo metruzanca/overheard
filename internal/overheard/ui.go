@@ -508,10 +508,10 @@ func (u *ui) buildModelRow(view modelsView, m modelView) *adw.ActionRow {
 	if m.Recommendation != "" {
 		sub = "Recommended for " + m.Recommendation + " · " + sub
 	}
-	sub += "\n" + m.Languages + " · " + modelSizeLabel(size) +
+	sub += "\n\n" + m.Languages + " · " + modelSizeLabel(size) +
 		" · speed " + dotRating(m.Speed) + " · accuracy " + dotRating(m.Accuracy)
 	row.SetSubtitle(sub)
-	row.SetSubtitleLines(3)
+	row.SetSubtitleLines(4)
 	row.SetTooltipText(fmt.Sprintf("Speed %d of 5, accuracy %d of 5", m.Speed, m.Accuracy))
 
 	if m.Installed {
