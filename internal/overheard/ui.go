@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
-	"strings"
 	"sync/atomic"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -55,7 +54,6 @@ type ui struct {
 	systemSel   uint32
 	syncingDev  bool
 
-	modelSearch       *gtk.SearchEntry
 	downloadedGroup   *adw.PreferencesGroup
 	availableGroup    *adw.PreferencesGroup
 	langGroup         *adw.PreferencesGroup
@@ -63,6 +61,8 @@ type ui struct {
 	modelView         modelsView
 	modelRows         map[string]*adw.ActionRow
 	modelButtons      map[string]*gtk.Button
+	modelUseButtons   map[string]*gtk.Button
+	modelTrashButtons map[string]*gtk.Button
 	downloadedRows    []*adw.ActionRow
 	availableRows     []*adw.ActionRow
 	lastModelDownload bool
@@ -428,25 +428,14 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 
 	page.Add(group)
 
-	recognition := adw.NewPreferencesGroup()
-	recognition.SetTitle("Transcription models")
-	recognition.SetDescription("Select a model or download another. Accuracy and speed are rough guides; larger models trade speed for accuracy.")
-
-	u.modelSearch = gtk.NewSearchEntry()
-	u.modelSearch.SetPlaceholderText("Search models by name…")
-	var onSearch func(gtk.SearchEntry)
-	onSearch = func(gtk.SearchEntry) { u.refreshRecognition() }
-	u.modelSearch.ConnectSearchChanged(&onSearch)
-	u.keep = append(u.keep, &onSearch)
-	recognition.Add(&u.modelSearch.Widget)
-	page.Add(recognition)
-
 	u.downloadedGroup = adw.NewPreferencesGroup()
 	u.downloadedGroup.SetTitle("Downloaded models")
+	u.downloadedGroup.SetDescription("Choose Use to make a model active.")
 	page.Add(u.downloadedGroup)
 
 	u.availableGroup = adw.NewPreferencesGroup()
 	u.availableGroup.SetTitle("Available to download")
+	u.availableGroup.SetDescription("Models download on selection and can be removed later.")
 	page.Add(u.availableGroup)
 
 	u.langGroup = adw.NewPreferencesGroup()
@@ -464,7 +453,7 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 
 // refreshRecognition rebuilds the model cards from the daemon.
 func (u *ui) refreshRecognition() {
-	if u.modelSearch == nil {
+	if u.downloadedGroup == nil {
 		return
 	}
 	view, err := u.client.Models()
@@ -483,13 +472,11 @@ func (u *ui) refreshRecognition() {
 	u.availableRows = nil
 	u.modelRows = map[string]*adw.ActionRow{}
 	u.modelButtons = map[string]*gtk.Button{}
+	u.modelUseButtons = map[string]*gtk.Button{}
+	u.modelTrashButtons = map[string]*gtk.Button{}
 
-	filter := strings.ToLower(strings.TrimSpace(u.modelSearch.GetText()))
 	downloaded, available := 0, 0
 	for _, m := range view.Models {
-		if filter != "" && !modelMatches(m, filter) {
-			continue
-		}
 		row := u.buildModelRow(view, m)
 		u.modelRows[m.ID] = row
 		if m.Installed {
@@ -517,54 +504,64 @@ func (u *ui) buildModelRow(view modelsView, m modelView) *adw.ActionRow {
 		size = m.InstalledSize
 	}
 	sub := m.Description
-	if sub != "" {
-		sub += "\n"
+	if m.Recommendation != "" {
+		sub = "Recommended for " + m.Recommendation + " · " + sub
 	}
-	sub += m.Languages + " · " + modelSizeLabel(size)
+	sub += "\n" + m.Languages + " · " + modelSizeLabel(size)
 	row.SetSubtitle(sub)
 	row.SetSubtitleLines(3)
 
-	stats := gtk.NewBox(gtk.OrientationVerticalValue, 4)
-	stats.SetValign(gtk.AlignCenterValue)
-	stats.Append(statBar("accuracy", m.Accuracy))
-	stats.Append(statBar("speed", m.Speed))
+	stats := gtk.NewLabel(fmt.Sprintf("Acc %d/5 · Spd %d/5", m.Accuracy, m.Speed))
+	stats.AddCssClass("caption")
+	stats.AddCssClass("dim-label")
+	stats.SetSizeRequest(110, -1)
+	stats.SetTooltipText(fmt.Sprintf("Accuracy %d of 5, speed %d of 5", m.Accuracy, m.Speed))
 	row.AddSuffix(&stats.Widget)
 
-	if m.ID == view.Selected {
-		row.AddSuffix(&badgeLabel("Active", true).Widget)
-	} else if m.Recommended {
-		row.AddSuffix(&badgeLabel("Recommended", false).Widget)
-	}
-
 	if m.Installed {
-		if m.ID != view.Selected {
-			use := gtk.NewButtonWithLabel("Use")
-			use.AddCssClass("suggested-action")
-			use.SetTooltipText("Make this the active model")
-			var onUse func(gtk.Button)
-			onUse = func(gtk.Button) { u.activateModel(m) }
-			use.ConnectClicked(&onUse)
-			u.keep = append(u.keep, &onUse)
-			row.AddSuffix(&use.Widget)
-
-			btn := gtk.NewButtonFromIconName("user-trash-symbolic")
-			btn.SetTooltipText("Delete model")
-			btn.AddCssClass("flat")
-			var onDelete func(gtk.Button)
-			onDelete = func(gtk.Button) { u.confirmDeleteModel(m) }
-			btn.ConnectClicked(&onDelete)
-			u.keep = append(u.keep, &onDelete)
-			row.AddSuffix(&btn.Widget)
+		use := gtk.NewButtonWithLabel("Use")
+		use.AddCssClass("suggested-action")
+		use.SetSizeRequest(80, -1)
+		if m.ID == view.Selected {
+			use.SetLabel("Active")
+			use.SetSensitive(false)
 		}
+		var onUse func(gtk.Button)
+		onUse = func(gtk.Button) { u.activateModel(m) }
+		use.ConnectClicked(&onUse)
+		u.keep = append(u.keep, &onUse)
+		row.AddSuffix(&use.Widget)
+		u.modelUseButtons[m.ID] = use
+
+		trash := gtk.NewButtonFromIconName("user-trash-symbolic")
+		trash.AddCssClass("flat")
+		trash.SetSizeRequest(34, -1)
+		if m.ID == view.Selected {
+			trash.SetSensitive(false)
+			trash.SetTooltipText("The active model cannot be deleted")
+		} else {
+			trash.SetTooltipText("Delete model")
+		}
+		var onDelete func(gtk.Button)
+		onDelete = func(gtk.Button) { u.confirmDeleteModel(m) }
+		trash.ConnectClicked(&onDelete)
+		u.keep = append(u.keep, &onDelete)
+		row.AddSuffix(&trash.Widget)
+		u.modelTrashButtons[m.ID] = trash
 	} else {
 		btn := gtk.NewButtonWithLabel("Download")
 		btn.AddCssClass("flat")
+		btn.SetSizeRequest(80, -1)
 		var onDownload func(gtk.Button)
 		onDownload = func(gtk.Button) { u.downloadModel(m.ID) }
 		btn.ConnectClicked(&onDownload)
 		u.keep = append(u.keep, &onDownload)
 		row.AddSuffix(&btn.Widget)
 		u.modelButtons[m.ID] = btn
+
+		spacer := gtk.NewBox(gtk.OrientationHorizontalValue, 0)
+		spacer.SetSizeRequest(34, -1)
+		row.AddSuffix(&spacer.Widget)
 	}
 
 	var onActivated func(adw.ActionRow)
@@ -572,41 +569,6 @@ func (u *ui) buildModelRow(view modelsView, m modelView) *adw.ActionRow {
 	row.ConnectActivated(&onActivated)
 	u.keep = append(u.keep, &onActivated)
 	return row
-}
-
-func statBar(label string, value int) *gtk.Widget {
-	box := gtk.NewBox(gtk.OrientationHorizontalValue, 6)
-	cap := gtk.NewLabel(label)
-	cap.AddCssClass("caption")
-	cap.AddCssClass("dim-label")
-	cap.SetSizeRequest(56, -1)
-	cap.SetXalign(1)
-	bar := gtk.NewLevelBar()
-	bar.SetMinValue(0)
-	bar.SetMaxValue(5)
-	bar.SetValue(float64(value))
-	bar.SetMode(gtk.LevelBarModeDiscreteValue)
-	bar.SetSizeRequest(60, -1)
-	box.Append(&cap.Widget)
-	box.Append(&bar.Widget)
-	return &box.Widget
-}
-
-func badgeLabel(text string, accent bool) *gtk.Label {
-	label := gtk.NewLabel(text)
-	label.AddCssClass("caption")
-	if accent {
-		label.AddCssClass("accent")
-	} else {
-		label.AddCssClass("dim-label")
-	}
-	return label
-}
-
-func modelMatches(m modelView, filter string) bool {
-	return strings.Contains(strings.ToLower(m.Name), filter) ||
-		strings.Contains(strings.ToLower(m.Languages), filter) ||
-		strings.Contains(strings.ToLower(m.Description), filter)
 }
 
 // fillLanguageCombo shows the language picker for the active model.
@@ -684,8 +646,40 @@ func (u *ui) activateModel(m modelView) {
 			u.idle(func() { u.showError(err.Error()) })
 			return
 		}
-		u.idle(func() { u.refreshRecognition() })
+		u.idle(func() {
+			u.modelView.Language = lang
+			u.setActiveModel(m.ID)
+		})
 	}()
+}
+
+// setActiveModel updates the Use/Active and trash buttons in place so
+// switching models does not rebuild the cards.
+func (u *ui) setActiveModel(id string) {
+	u.modelView.Selected = id
+	for _, mv := range u.modelView.Models {
+		use := u.modelUseButtons[mv.ID]
+		trash := u.modelTrashButtons[mv.ID]
+		if use == nil {
+			continue
+		}
+		if mv.ID == id {
+			use.SetLabel("Active")
+			use.SetSensitive(false)
+			if trash != nil {
+				trash.SetSensitive(false)
+				trash.SetTooltipText("The active model cannot be deleted")
+			}
+		} else {
+			use.SetLabel("Use")
+			use.SetSensitive(true)
+			if trash != nil {
+				trash.SetSensitive(true)
+				trash.SetTooltipText("Delete model")
+			}
+		}
+	}
+	u.fillLanguageCombo(u.modelView)
 }
 
 func languageFor(m modelView, want string) string {
@@ -711,7 +705,7 @@ func (u *ui) downloadModel(id string) {
 }
 
 func (u *ui) updateModelProgress() {
-	if u.modelSearch == nil {
+	if u.downloadedGroup == nil {
 		return
 	}
 	view, err := u.client.Models()
@@ -724,7 +718,6 @@ func (u *ui) updateModelProgress() {
 			row.SetSubtitle(fmt.Sprintf("Downloading %d%%", int(view.Download.Progress*100)))
 		}
 		if btn := u.modelButtons[view.Download.ID]; btn != nil {
-			btn.SetLabel(fmt.Sprintf("%d%%", int(view.Download.Progress*100)))
 			btn.SetSensitive(false)
 		}
 	}

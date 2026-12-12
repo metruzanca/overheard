@@ -39,18 +39,18 @@ type languageOption struct {
 
 // modelSpec describes one downloadable sherpa-onnx model.
 type modelSpec struct {
-	ID            string
-	Name          string
-	Languages     string
-	Description   string
-	Accuracy      int
-	Speed         int
-	LanguageCount int
-	Recommended   bool
-	Size          int64
-	URL           string
-	SHA256        string
-	Archive       string // top level directory inside the archive
+	ID             string
+	Name           string
+	Languages      string
+	Description    string
+	Accuracy       int
+	Speed          int
+	LanguageCount  int
+	Recommendation string
+	Size           int64
+	URL            string
+	SHA256         string
+	Archive        string // top level directory inside the archive
 
 	Family modelFamily
 
@@ -116,25 +116,25 @@ var senseVoiceLanguages = []languageOption{
 // cannot be swapped underneath the app.
 var modelCatalog = []modelSpec{
 	{
-		ID:            "parakeet-en-0.6b",
-		Name:          "Parakeet Unified EN 0.6B",
-		Languages:     "English only",
-		Description:   "Fast, accurate English transcription",
-		Accuracy:      4,
-		Speed:         5,
-		LanguageCount: 1,
-		Recommended:   true,
-		Size:          501350460,
-		URL:           modelArchiveBase + "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2",
-		SHA256:        "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150",
-		Archive:       "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming",
-		Family:        familyTransducer,
-		Encoder:       "encoder.int8.onnx",
-		Decoder:       "decoder.int8.onnx",
-		Joiner:        "joiner.int8.onnx",
-		Tokens:        "tokens.txt",
-		ModelType:     "nemo_transducer",
-		DirName:       "parakeet-unified-en-0.6b-int8",
+		ID:             "parakeet-en-0.6b",
+		Name:           "Parakeet Unified EN 0.6B",
+		Languages:      "English only",
+		Description:    "Fast, accurate English transcription",
+		Accuracy:       4,
+		Speed:          5,
+		LanguageCount:  1,
+		Recommendation: "English",
+		Size:           501350460,
+		URL:            modelArchiveBase + "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2",
+		SHA256:         "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150",
+		Archive:        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming",
+		Family:         familyTransducer,
+		Encoder:        "encoder.int8.onnx",
+		Decoder:        "decoder.int8.onnx",
+		Joiner:         "joiner.int8.onnx",
+		Tokens:         "tokens.txt",
+		ModelType:      "nemo_transducer",
+		DirName:        "parakeet-unified-en-0.6b-int8",
 	},
 	{
 		ID:            "whisper-base",
@@ -157,25 +157,25 @@ var modelCatalog = []modelSpec{
 		Langs:         whisperLanguages,
 	},
 	{
-		ID:            "whisper-small",
-		Name:          "Whisper Small",
-		Languages:     "99 languages",
-		Description:   "Multilingual with broad language support",
-		Accuracy:      4,
-		Speed:         2,
-		LanguageCount: 99,
-		Recommended:   true,
-		Size:          639387718,
-		URL:           modelArchiveBase + "sherpa-onnx-whisper-small.tar.bz2",
-		SHA256:        "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
-		Archive:       "sherpa-onnx-whisper-small",
-		Family:        familyWhisper,
-		Encoder:       "small-encoder.int8.onnx",
-		Decoder:       "small-decoder.int8.onnx",
-		Tokens:        "small-tokens.txt",
-		ModelType:     "whisper",
-		LanguageArg:   "whisper-language",
-		Langs:         whisperLanguages,
+		ID:             "whisper-small",
+		Name:           "Whisper Small",
+		Languages:      "99 languages",
+		Description:    "Multilingual with broad language support",
+		Accuracy:       4,
+		Speed:          2,
+		LanguageCount:  99,
+		Recommendation: "multilingual",
+		Size:           639387718,
+		URL:            modelArchiveBase + "sherpa-onnx-whisper-small.tar.bz2",
+		SHA256:         "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
+		Archive:        "sherpa-onnx-whisper-small",
+		Family:         familyWhisper,
+		Encoder:        "small-encoder.int8.onnx",
+		Decoder:        "small-decoder.int8.onnx",
+		Tokens:         "small-tokens.txt",
+		ModelType:      "whisper",
+		LanguageArg:    "whisper-language",
+		Langs:          whisperLanguages,
 	},
 	{
 		ID:            "sensevoice-small",
@@ -185,7 +185,6 @@ var modelCatalog = []modelSpec{
 		Accuracy:      4,
 		Speed:         5,
 		LanguageCount: 5,
-		Recommended:   true,
 		Size:          165783878,
 		URL:           modelArchiveBase + "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
 		SHA256:        "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63",

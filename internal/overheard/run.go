@@ -161,6 +161,10 @@ func RunGUI(sessionsDir, modelsDir string, hidden bool) {
 		showWindow()
 		ensureUI().stack.SetVisibleChildName("sessions")
 	})
+	addAction(gapp, "show-settings", func() {
+		showWindow()
+		ensureUI().stack.SetVisibleChildName("settings")
+	})
 	addAction(gapp, "about", func() { showAbout(gapp) })
 	addAction(gapp, "quit", func() {
 		_ = client.Quit()

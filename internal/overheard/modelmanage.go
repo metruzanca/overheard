@@ -18,19 +18,19 @@ type modelDownloadState struct {
 
 // modelView is one catalog entry as the UI sees it.
 type modelView struct {
-	ID            string           `json:"id"`
-	Name          string           `json:"name"`
-	Languages     string           `json:"languages"`
-	Description   string           `json:"description"`
-	Accuracy      int              `json:"accuracy"`
-	Speed         int              `json:"speed"`
-	LanguageCount int              `json:"languageCount"`
-	Recommended   bool             `json:"recommended"`
-	Size          int64            `json:"size"`
-	InstalledSize int64            `json:"installedSize"`
-	Installed     bool             `json:"installed"`
-	Langs         []languageOption `json:"langs,omitempty"`
-	LanguageArg   string           `json:"languageArg,omitempty"`
+	ID             string           `json:"id"`
+	Name           string           `json:"name"`
+	Languages      string           `json:"languages"`
+	Description    string           `json:"description"`
+	Accuracy       int              `json:"accuracy"`
+	Speed          int              `json:"speed"`
+	LanguageCount  int              `json:"languageCount"`
+	Recommendation string           `json:"recommendation,omitempty"`
+	Size           int64            `json:"size"`
+	InstalledSize  int64            `json:"installedSize"`
+	Installed      bool             `json:"installed"`
+	Langs          []languageOption `json:"langs,omitempty"`
+	LanguageArg    string           `json:"languageArg,omitempty"`
 }
 
 // modelsView is the whole picker state.
@@ -164,18 +164,18 @@ func (a *App) modelsView() modelsView {
 	for _, m := range modelCatalog {
 		installed := m.ready(m.dir(a.modelsDir))
 		mv := modelView{
-			ID:            m.ID,
-			Name:          m.Name,
-			Languages:     m.Languages,
-			Description:   m.Description,
-			Accuracy:      m.Accuracy,
-			Speed:         m.Speed,
-			LanguageCount: m.LanguageCount,
-			Recommended:   m.Recommended,
-			Size:          m.Size,
-			Installed:     installed,
-			Langs:         m.Langs,
-			LanguageArg:   m.LanguageArg,
+			ID:             m.ID,
+			Name:           m.Name,
+			Languages:      m.Languages,
+			Description:    m.Description,
+			Accuracy:       m.Accuracy,
+			Speed:          m.Speed,
+			LanguageCount:  m.LanguageCount,
+			Recommendation: m.Recommendation,
+			Size:           m.Size,
+			Installed:      installed,
+			Langs:          m.Langs,
+			LanguageArg:    m.LanguageArg,
 		}
 		if installed {
 			mv.InstalledSize = dirSize(m.dir(a.modelsDir))
