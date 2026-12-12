@@ -28,7 +28,9 @@ var (
 // their own goroutines, so all UI work has to be marshalled back. The
 // callback is kept alive because GLib only stores its C pointer.
 func idle(fn func()) {
-	cb := glib.SourceFunc(func(uintptr) bool {
+	var cb glib.SourceFunc
+	cb = glib.SourceFunc(func(uintptr) bool {
+		defer releaseIdle(&cb)
 		fn()
 		return false
 	})
@@ -38,10 +40,32 @@ func idle(fn func()) {
 	glib.IdleAdd(&cb, 0)
 }
 
+// releaseIdle drops a one-shot callback once it has run. Without this the
+// keep-alive slice grows for the whole process lifetime, which matters for an
+// app that lives in the tray for days.
+func releaseIdle(cb *glib.SourceFunc) {
+	idleKeepMu.Lock()
+	defer idleKeepMu.Unlock()
+	for i, p := range idleKeep {
+		if p == cb {
+			idleKeep = append(idleKeep[:i], idleKeep[i+1:]...)
+			return
+		}
+	}
+}
+
 // RunGUI starts the GTK application and blocks until it exits. When hidden is
 // true and a tray is available, the first activation from an autostart launch
 // stays in the tray. Later activations still open the window.
 func (a *App) RunGUI(hidden bool) {
+	// The window is a handful of labels, a button and a list. Force the CPU
+	// renderer so GTK does not load the Vulkan/GL driver stack, which costs
+	// about 100 MB of RSS for work a software rasterizer does just as well
+	// here. An explicit value from the user or the desktop wins.
+	if os.Getenv("GSK_RENDERER") == "" {
+		os.Setenv("GSK_RENDERER", "cairo")
+	}
+
 	for _, tool := range pipelineTools {
 		if err := requireTool(tool); err != nil {
 			log.Fatal(err)
@@ -52,6 +76,21 @@ func (a *App) RunGUI(hidden bool) {
 
 	var t *tray
 	var u *ui
+
+	// destroyUI throws the window away. The tray keeps the app alive, so a
+	// closed window should not keep its widget tree, media pipeline and
+	// drawing surface resident. ensureUI rebuilds it on the next show.
+	var destroyUI func()
+	destroyUI = func() {
+		if u == nil {
+			return
+		}
+		ui := u
+		u = nil
+		a.attachUI(nil)
+		ui.destroy()
+	}
+
 	ensureUI := func() *ui {
 		if u == nil {
 			u = buildUI(a, gapp)
@@ -67,33 +106,30 @@ func (a *App) RunGUI(hidden bool) {
 				u.setIdle()
 			}
 
+			self := u
 			var onClose func(gtk.Window) bool
 			onClose = func(gtk.Window) bool {
-				// With a tray, closing the window only hides it. Without
-				// one, closing is a quit and deserves the same warning.
-				if t != nil {
-					return false
+				// Without a tray, closing is a quit. While recording it
+				// deserves the save-or-discard warning.
+				if t == nil {
+					if rec, _, _ := a.state(); rec != nil {
+						requestQuit(a, gapp, self)
+						return true
+					}
 				}
-				if rec, _, _ := a.state(); rec != nil {
-					requestQuit(a, gapp, u)
-					return true
-				}
-				return false
+				destroyUI()
+				return true
 			}
-			u.win.ConnectCloseRequest(&onClose)
-			u.keep = append(u.keep, &onClose)
+			self.win.ConnectCloseRequest(&onClose)
+			self.keep = append(self.keep, &onClose)
 		}
 		return u
 	}
 
-	// Closing the window should only hide it when the tray can bring it
-	// back.
+	// The window is always destroyed on close, so a rebuild is needed before
+	// the next show.
 	showWindow := func() {
-		w := ensureUI()
-		if t != nil {
-			w.win.SetHideOnClose(true)
-		}
-		w.present()
+		ensureUI().present()
 	}
 
 	startupHidden := hidden

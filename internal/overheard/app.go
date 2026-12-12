@@ -53,7 +53,6 @@ func (a *App) state() (*recorder, *session, bool) {
 }
 
 func (a *App) start() {
-	ui := a.getUI()
 	a.mu.Lock()
 	if a.rec != nil || a.busy {
 		a.mu.Unlock()
@@ -62,7 +61,7 @@ func (a *App) start() {
 	a.busy = true
 	a.mu.Unlock()
 
-	if ui != nil {
+	if ui := a.getUI(); ui != nil {
 		ui.setBusy(true, "Preparing")
 	}
 
@@ -105,18 +104,17 @@ func (a *App) start() {
 	a.busy = false
 	a.mu.Unlock()
 
-	if ui != nil {
+	if ui := a.getUI(); ui != nil {
 		ui.setRecording(s, r)
 	}
 	logf("recording session %s to %s", s.Manifest.ID, s.Dir)
 }
 
 func (a *App) finishStart(err error) {
-	ui := a.getUI()
 	a.mu.Lock()
 	a.busy = false
 	a.mu.Unlock()
-	if ui != nil {
+	if ui := a.getUI(); ui != nil {
 		ui.setBusy(false, "")
 		if err != nil {
 			ui.showError(err.Error())
@@ -126,7 +124,6 @@ func (a *App) finishStart(err error) {
 }
 
 func (a *App) stop() {
-	ui := a.getUI()
 	a.mu.Lock()
 	r, s, m := a.rec, a.sess, a.model
 	a.rec, a.sess = nil, nil
@@ -135,14 +132,14 @@ func (a *App) stop() {
 		return
 	}
 
-	if ui != nil {
+	if ui := a.getUI(); ui != nil {
 		ui.setBusy(true, "Stopping recording")
 	}
 	parts := r.stop(a.ctx)
-	if ui != nil {
+	if ui := a.getUI(); ui != nil {
 		ui.setIdle()
 		ui.setBusy(true, "Saving audio")
-		ui.refreshSessions()
+		ui.scheduleRefresh()
 	}
 
 	a.mu.Lock()
@@ -155,16 +152,16 @@ func (a *App) stop() {
 		a.busy = false
 		a.mu.Unlock()
 		if err != nil {
-			if ui != nil {
+			if ui := a.getUI(); ui != nil {
 				ui.showError(err.Error())
 				ui.setBusy(false, "")
 			}
 			return
 		}
 		logf("session %s finished: %s", s.Manifest.ID, filepath.Join(s.Dir, "transcript.md"))
-		if ui != nil {
+		if ui := a.getUI(); ui != nil {
 			ui.setBusy(false, "")
-			ui.refreshSessions()
+			ui.scheduleRefresh()
 		}
 	}()
 }
@@ -204,7 +201,7 @@ func (a *App) retry(dir string) {
 			a.mu.Unlock()
 			if u := a.getUI(); u != nil {
 				u.setBusy(false, "")
-				u.refreshSessions()
+				u.scheduleRefresh()
 			}
 		}()
 

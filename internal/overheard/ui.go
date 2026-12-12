@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
+	"sync/atomic"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/glib"
@@ -23,16 +25,17 @@ type ui struct {
 	progress     *gtk.ProgressBar
 	progressText *gtk.Label
 
-	stack    *adw.ViewStack
-	list     *gtk.ListBox
-	rows     []sessionSummary
-	title    *gtk.Label
-	buffer   *gtk.TextBuffer
-	controls *gtk.MediaControls
-	media    *gtk.MediaFile
-	reveal   *gtk.Button
-	retry    *gtk.Button
-	delete   *gtk.Button
+	stack     *adw.ViewStack
+	list      *gtk.ListBox
+	rows      []sessionSummary
+	title     *gtk.Label
+	buffer    *gtk.TextBuffer
+	controls  *gtk.MediaControls
+	media     *gtk.MediaFile
+	mediaSlot *gtk.Box
+	reveal    *gtk.Button
+	retry     *gtk.Button
+	delete    *gtk.Button
 
 	keep       []any
 	selected   *sessionSummary
@@ -44,6 +47,8 @@ type ui struct {
 	ticks      int
 	restoring  bool
 	hasError   bool
+	timer      uint32
+	dead       atomic.Bool
 }
 
 func buildUI(app *App, gapp *adw.Application) *ui {
@@ -75,6 +80,50 @@ func buildUI(app *App, gapp *adw.Application) *ui {
 	u.installTimer()
 	go u.showDefaultDevices()
 	return u
+}
+
+// idle runs fn on the GTK main loop, unless the window has already been
+// destroyed. Callers may run on any goroutine.
+func (u *ui) idle(fn func()) {
+	idle(func() {
+		if u.dead.Load() {
+			return
+		}
+		fn()
+	})
+}
+
+// destroy tears the window down and drops the widget tree so a closed window
+// costs nothing while the tray keeps the app alive.
+func (u *ui) destroy() {
+	if u.dead.Swap(true) {
+		return
+	}
+	if u.timer != 0 {
+		glib.SourceRemove(u.timer)
+		u.timer = 0
+	}
+	if u.media != nil {
+		u.media.Pause()
+		u.media = nil
+	}
+	u.controls = nil
+	u.buffer = nil
+	u.rows = nil
+	u.keep = nil
+	if u.win != nil {
+		u.win.Destroy()
+		u.win = nil
+	}
+	// The widget tree and the Go wrappers are now garbage. Force a collection
+	// and hand the pages back to the OS.
+	go debug.FreeOSMemory()
+}
+
+// scheduleRefresh refreshes the session list from the main loop. App code and
+// worker goroutines call this so the widget work stays on the GTK thread.
+func (u *ui) scheduleRefresh() {
+	u.idle(u.refreshSessions)
 }
 
 func (u *ui) buildRecordPage() *gtk.Widget {
@@ -168,11 +217,10 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.title.SetEllipsize(pango.EllipsizeEndValue)
 	detail.Append(&u.title.Widget)
 
-	u.media = gtk.NewMediaFile()
-	u.controls = gtk.NewMediaControls(&u.media.MediaStream)
-	u.controls.SetHexpand(true)
-	u.controls.SetVisible(false)
-	detail.Append(&u.controls.Widget)
+	// The media controls are created on first playback so GStreamer is not
+	// loaded until it is needed.
+	u.mediaSlot = gtk.NewBox(gtk.OrientationVerticalValue, 0)
+	detail.Append(&u.mediaSlot.Widget)
 
 	textScroll := gtk.NewScrolledWindow()
 	textScroll.SetVexpand(true)
@@ -260,10 +308,13 @@ func (u *ui) installTimer() {
 		return true
 	})
 	u.keep = append(u.keep, &cb)
-	glib.TimeoutAdd(500, &cb, 0)
+	u.timer = glib.TimeoutAdd(500, &cb, 0)
 }
 
 func (u *ui) tick() {
+	if u.dead.Load() {
+		return
+	}
 	u.ticks++
 	if u.rec != nil {
 		u.elapsed.SetLabel(formatClock(u.rec.elapsedMs()))
@@ -283,7 +334,7 @@ func (u *ui) showDefaultDevices() {
 }
 
 func (u *ui) setDevice(origin string, dev audioDevice) {
-	idle(func() {
+	u.idle(func() {
 		label := u.micLabel
 		if origin == originSystem {
 			label = u.systemLabel
@@ -298,7 +349,7 @@ func (u *ui) setDevice(origin string, dev audioDevice) {
 }
 
 func (u *ui) setRecording(s *session, r *recorder) {
-	idle(func() {
+	u.idle(func() {
 		u.rec = r
 		u.sess = s
 		u.status.SetLabel("Recording")
@@ -313,7 +364,7 @@ func (u *ui) setRecording(s *session, r *recorder) {
 }
 
 func (u *ui) setIdle() {
-	idle(func() {
+	u.idle(func() {
 		u.rec = nil
 		u.sess = nil
 		u.status.SetLabel("Idle")
@@ -327,7 +378,7 @@ func (u *ui) setIdle() {
 }
 
 func (u *ui) setBusy(busy bool, msg string) {
-	idle(func() {
+	u.idle(func() {
 		u.toggleButton.SetSensitive(!busy)
 		u.retry.SetSensitive(!busy)
 		if busy {
@@ -345,7 +396,7 @@ func (u *ui) setBusy(busy bool, msg string) {
 }
 
 func (u *ui) setProgress(frac float64, msg string) {
-	idle(func() {
+	u.idle(func() {
 		if frac < 0 {
 			frac = 0
 		}
@@ -367,7 +418,7 @@ func (u *ui) setProgressVisible(visible bool) {
 }
 
 func (u *ui) showError(msg string) {
-	idle(func() {
+	u.idle(func() {
 		u.hasError = true
 		u.status.SetLabel("Something went wrong")
 		u.progress.SetVisible(false)
@@ -381,6 +432,9 @@ func (u *ui) showError(msg string) {
 }
 
 func (u *ui) refreshSessions() {
+	if u.dead.Load() {
+		return
+	}
 	if u.media != nil && u.media.GetPlaying() {
 		return
 	}
@@ -425,7 +479,9 @@ func (u *ui) clearDetail() {
 	u.mediaDir = ""
 	u.title.SetLabel("Select a session")
 	u.buffer.SetText("", -1)
-	u.controls.SetVisible(false)
+	if u.controls != nil {
+		u.controls.SetVisible(false)
+	}
 	u.retry.SetVisible(false)
 	u.reveal.SetVisible(false)
 	u.delete.SetVisible(false)
@@ -554,7 +610,13 @@ func (u *ui) showDetail(s sessionSummary) {
 			u.media = gtk.NewMediaFileForFilename(mix)
 			u.media.SetLoop(false)
 			u.mediaDir = s.Dir
-			u.controls.SetMediaStream(&u.media.MediaStream)
+			if u.controls == nil {
+				u.controls = gtk.NewMediaControls(&u.media.MediaStream)
+				u.controls.SetHexpand(true)
+				u.mediaSlot.Append(&u.controls.Widget)
+			} else {
+				u.controls.SetMediaStream(&u.media.MediaStream)
+			}
 		}
 		u.controls.SetVisible(true)
 	} else {
@@ -563,7 +625,9 @@ func (u *ui) showDetail(s sessionSummary) {
 		}
 		u.media = nil
 		u.mediaDir = ""
-		u.controls.SetVisible(false)
+		if u.controls != nil {
+			u.controls.SetVisible(false)
+		}
 	}
 
 	if u.renderedID == s.Dir && u.renderedSt == s.Status {

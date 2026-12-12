@@ -10,7 +10,7 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
-  - --device=dri
+  - --env=GSK_RENDERER=cairo
   - --filesystem=xdg-music:create
   - --talk-name=org.kde.StatusNotifierWatcher
 
