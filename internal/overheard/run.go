@@ -213,6 +213,9 @@ func (a *App) RunGUI(hidden bool) {
 
 	// Our own flags are not GApplication options.
 	code := gapp.Run(1, os.Args[:1])
+	// The main loop is gone, so tear down the window by hand. This also stops
+	// any playback child that outlived the window.
+	destroyUI()
 	if t != nil {
 		t.Close()
 		gapp.Release()

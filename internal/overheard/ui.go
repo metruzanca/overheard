@@ -25,21 +25,21 @@ type ui struct {
 	progress     *gtk.ProgressBar
 	progressText *gtk.Label
 
-	stack     *adw.ViewStack
-	list      *gtk.ListBox
-	rows      []sessionSummary
-	title     *gtk.Label
-	buffer    *gtk.TextBuffer
-	controls  *gtk.MediaControls
-	media     *gtk.MediaFile
-	mediaSlot *gtk.Box
-	reveal    *gtk.Button
-	retry     *gtk.Button
-	delete    *gtk.Button
+	stack      *adw.ViewStack
+	list       *gtk.ListBox
+	rows       []sessionSummary
+	title      *gtk.Label
+	buffer     *gtk.TextBuffer
+	playButton *gtk.Button
+	reveal     *gtk.Button
+	retry      *gtk.Button
+	delete     *gtk.Button
 
 	keep       []any
 	selected   *sessionSummary
-	mediaDir   string
+	playDir    string
+	playPath   string
+	player     *exec.Cmd
 	renderedID string
 	renderedSt string
 	rec        *recorder
@@ -103,11 +103,7 @@ func (u *ui) destroy() {
 		glib.SourceRemove(u.timer)
 		u.timer = 0
 	}
-	if u.media != nil {
-		u.media.Pause()
-		u.media = nil
-	}
-	u.controls = nil
+	u.stopPlayback()
 	u.buffer = nil
 	u.rows = nil
 	u.keep = nil
@@ -124,6 +120,59 @@ func (u *ui) destroy() {
 // worker goroutines call this so the widget work stays on the GTK thread.
 func (u *ui) scheduleRefresh() {
 	u.idle(u.refreshSessions)
+}
+
+// togglePlayback starts or stops the audio player. It runs as a child process
+// so GStreamer's GL stack never enters this process, and the child's memory is
+// returned to the OS the moment it exits.
+func (u *ui) togglePlayback() {
+	if u.player != nil {
+		u.stopPlayback()
+		return
+	}
+	if u.playPath == "" {
+		return
+	}
+	cmd := exec.Command("ffplay", "-nodisp", "-autoexit", "-nostats", "-loglevel", "error", u.playPath)
+	if err := cmd.Start(); err != nil {
+		u.showError("could not start playback: " + err.Error())
+		return
+	}
+	u.player = cmd
+	u.updatePlayButton()
+	go func() {
+		_ = cmd.Wait()
+		u.idle(func() {
+			if u.player == cmd {
+				u.player = nil
+				u.updatePlayButton()
+			}
+		})
+	}()
+}
+
+// stopPlayback kills the child and forgets it. The kernel reclaims its memory
+// as soon as it exits, so closing the window leaves nothing behind.
+func (u *ui) stopPlayback() {
+	if u.player == nil {
+		return
+	}
+	cmd := u.player
+	u.player = nil
+	_ = cmd.Process.Kill()
+	u.updatePlayButton()
+}
+
+func (u *ui) updatePlayButton() {
+	if u.playButton == nil {
+		return
+	}
+	u.playButton.SetVisible(u.playPath != "" || u.player != nil)
+	if u.player != nil {
+		u.playButton.SetLabel("Stop playback")
+	} else {
+		u.playButton.SetLabel("Play recording")
+	}
 }
 
 func (u *ui) buildRecordPage() *gtk.Widget {
@@ -217,10 +266,18 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.title.SetEllipsize(pango.EllipsizeEndValue)
 	detail.Append(&u.title.Widget)
 
-	// The media controls are created on first playback so GStreamer is not
-	// loaded until it is needed.
-	u.mediaSlot = gtk.NewBox(gtk.OrientationVerticalValue, 0)
-	detail.Append(&u.mediaSlot.Widget)
+	// Playback is a child process, and it is only started when the button
+	// is pressed. Flipping through sessions to read transcripts must not
+	// load an audio pipeline or the graphics stack it drags in.
+	u.playButton = gtk.NewButtonWithLabel("Play recording")
+	u.playButton.AddCssClass("suggested-action")
+	u.playButton.SetHalign(gtk.AlignStartValue)
+	u.playButton.SetVisible(false)
+	var onPlay func(gtk.Button)
+	onPlay = func(gtk.Button) { u.togglePlayback() }
+	u.keep = append(u.keep, &onPlay)
+	u.playButton.ConnectClicked(&onPlay)
+	detail.Append(&u.playButton.Widget)
 
 	textScroll := gtk.NewScrolledWindow()
 	textScroll.SetVexpand(true)
@@ -435,7 +492,7 @@ func (u *ui) refreshSessions() {
 	if u.dead.Load() {
 		return
 	}
-	if u.media != nil && u.media.GetPlaying() {
+	if u.player != nil {
 		return
 	}
 	summaries, err := loadSessions(u.app.sessionsDir)
@@ -472,16 +529,12 @@ func (u *ui) clearDetail() {
 	u.selected = nil
 	u.renderedID = ""
 	u.renderedSt = ""
-	if u.media != nil {
-		u.media.Pause()
-		u.media = nil
-	}
-	u.mediaDir = ""
+	u.stopPlayback()
+	u.playDir = ""
+	u.playPath = ""
 	u.title.SetLabel("Select a session")
 	u.buffer.SetText("", -1)
-	if u.controls != nil {
-		u.controls.SetVisible(false)
-	}
+	u.playButton.SetVisible(false)
 	u.retry.SetVisible(false)
 	u.reveal.SetVisible(false)
 	u.delete.SetVisible(false)
@@ -504,6 +557,9 @@ func (u *ui) confirmDelete(s sessionSummary) {
 		dialog.Close()
 		if id != "delete" {
 			return
+		}
+		if s.Dir == u.playDir {
+			u.stopPlayback()
 		}
 		if err := u.app.deleteSession(s.Dir); err != nil {
 			u.showError(err.Error())
@@ -602,33 +658,15 @@ func (u *ui) showDetail(s sessionSummary) {
 	}
 
 	mix := filepath.Join(s.Dir, "mix.opus")
-	if s.HasAudio && fileExists(mix) {
-		if u.mediaDir != s.Dir {
-			if u.media != nil {
-				u.media.Pause()
-			}
-			u.media = gtk.NewMediaFileForFilename(mix)
-			u.media.SetLoop(false)
-			u.mediaDir = s.Dir
-			if u.controls == nil {
-				u.controls = gtk.NewMediaControls(&u.media.MediaStream)
-				u.controls.SetHexpand(true)
-				u.mediaSlot.Append(&u.controls.Widget)
-			} else {
-				u.controls.SetMediaStream(&u.media.MediaStream)
-			}
-		}
-		u.controls.SetVisible(true)
-	} else {
-		if u.media != nil {
-			u.media.Pause()
-		}
-		u.media = nil
-		u.mediaDir = ""
-		if u.controls != nil {
-			u.controls.SetVisible(false)
-		}
+	if u.playDir != s.Dir {
+		u.stopPlayback()
+		u.playDir = s.Dir
 	}
+	u.playPath = ""
+	if s.HasAudio && fileExists(mix) {
+		u.playPath = mix
+	}
+	u.updatePlayButton()
 
 	if u.renderedID == s.Dir && u.renderedSt == s.Status {
 		return
