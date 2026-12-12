@@ -27,6 +27,7 @@ type Status struct {
 	Error     string       `json:"error"`
 	Mic       DeviceStatus `json:"mic"`
 	System    DeviceStatus `json:"system"`
+	Model     string       `json:"model"`
 }
 
 // App owns everything that outlives a single window: the model, the current
@@ -102,6 +103,10 @@ func (a *App) resolveTargets(ctx context.Context) (mic, system audioDevice, err 
 func (a *App) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	model := a.cfg.ModelID
+	if model == "" {
+		model = defaultModelID
+	}
 	st := Status{
 		Busy:     a.busy,
 		Progress: a.progress,
@@ -109,6 +114,7 @@ func (a *App) Status() Status {
 		Error:    a.lastErr,
 		Mic:      a.mic,
 		System:   a.system,
+		Model:    model,
 	}
 	if a.rec != nil {
 		st.Recording = true

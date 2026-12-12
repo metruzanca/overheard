@@ -30,6 +30,7 @@ type ui struct {
 	elapsed      *gtk.Label
 	micLabel     *gtk.Label
 	systemLabel  *gtk.Label
+	recordModel  *gtk.Label
 	toggleButton *gtk.Button
 	progress     *gtk.ProgressBar
 	progressText *gtk.Label
@@ -261,6 +262,11 @@ func (u *ui) buildRecordPage() *gtk.Widget {
 	u.micLabel = deviceRow(devices, "audio-input-microphone-symbolic", "Microphone")
 	u.systemLabel = deviceRow(devices, "audio-volume-high-symbolic", "System audio")
 	page.Append(&devices.Widget)
+
+	u.recordModel = gtk.NewLabel("")
+	u.recordModel.AddCssClass("caption")
+	u.recordModel.AddCssClass("dim-label")
+	page.Append(&u.recordModel.Widget)
 
 	u.toggleButton = gtk.NewButtonWithLabel("Start recording")
 	u.toggleButton.AddCssClass("suggested-action")
@@ -936,6 +942,17 @@ func (u *ui) tick() {
 // applyStatus mirrors the daemon state into the widgets. It runs on the main
 // loop, so it touches widgets directly.
 func (u *ui) applyStatus(st Status) {
+	if st.Model != "" {
+		name := st.Model
+		if m, ok := modelByID(st.Model); ok {
+			name = m.Name
+		}
+		text := "Model: " + name
+		if u.recordModel.GetLabel() != text {
+			u.recordModel.SetLabel(text)
+			u.recordModel.SetTooltipText("Selected in Settings › Downloaded models")
+		}
+	}
 	if st.Recording {
 		u.recording = true
 		u.busy = false
