@@ -64,6 +64,7 @@ type ui struct {
 	modelButtons      map[string]*gtk.Button
 	modelUseButtons   map[string]*gtk.Button
 	modelTrashButtons map[string]*gtk.Button
+	modelSpinners     map[string]*gtk.Spinner
 	downloadedRows    []*adw.ActionRow
 	availableRows     []*adw.ActionRow
 	lastModelDownload bool
@@ -475,6 +476,7 @@ func (u *ui) refreshRecognition() {
 	u.modelButtons = map[string]*gtk.Button{}
 	u.modelUseButtons = map[string]*gtk.Button{}
 	u.modelTrashButtons = map[string]*gtk.Button{}
+	u.modelSpinners = map[string]*gtk.Spinner{}
 
 	downloaded, available := 0, 0
 	for _, m := range view.Models {
@@ -555,9 +557,16 @@ func (u *ui) buildModelRow(view modelsView, m modelView) *adw.ActionRow {
 		row.AddSuffix(&btn.Widget)
 		u.modelButtons[m.ID] = btn
 
-		spacer := gtk.NewBox(gtk.OrientationHorizontalValue, 0)
-		spacer.SetSizeRequest(34, -1)
-		row.AddSuffix(&spacer.Widget)
+		spinner := gtk.NewSpinner()
+		spinner.SetSizeRequest(20, 20)
+		spinner.SetVisible(false)
+		spinner.SetTooltipText("Working on the model")
+		slot := gtk.NewBox(gtk.OrientationHorizontalValue, 0)
+		slot.SetSizeRequest(34, -1)
+		slot.SetHalign(gtk.AlignCenterValue)
+		slot.Append(&spinner.Widget)
+		row.AddSuffix(&slot.Widget)
+		u.modelSpinners[m.ID] = spinner
 	}
 
 	var onActivated func(adw.ActionRow)
@@ -720,10 +729,19 @@ func (u *ui) updateModelProgress() {
 	}
 	u.modelView = view
 	if view.Download.Running {
-		if row := u.modelRows[view.Download.ID]; row != nil {
-			row.SetSubtitle(fmt.Sprintf("Downloading %d%%", int(view.Download.Progress*100)))
+		id := view.Download.ID
+		msg := fmt.Sprintf("Downloading %d%%", int(view.Download.Progress*100))
+		if view.Download.Progress >= 1 {
+			msg = "Installing model…"
 		}
-		if btn := u.modelButtons[view.Download.ID]; btn != nil {
+		if row := u.modelRows[id]; row != nil {
+			row.SetSubtitle(msg)
+		}
+		if sp := u.modelSpinners[id]; sp != nil {
+			sp.SetVisible(true)
+			sp.Start()
+		}
+		if btn := u.modelButtons[id]; btn != nil {
 			btn.SetSensitive(false)
 		}
 	}

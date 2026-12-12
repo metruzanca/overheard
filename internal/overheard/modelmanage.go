@@ -77,7 +77,9 @@ func (a *App) applyModelFlags(id, language string) error {
 func (a *App) ensureModelFor(spec modelSpec, language string, progress func(done, total int64)) (modelSet, error) {
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
-	return ensureModel(a.ctx, a.modelsDir, spec, language, progress)
+	return ensureModel(a.ctx, a.modelsDir, spec, language, progress, func(msg string) {
+		a.setProgress(1, msg)
+	})
 }
 
 // setModel stores the choice and starts a background download when needed.
@@ -124,6 +126,13 @@ func (a *App) startModelDownload(spec modelSpec, language string) {
 	a.dlState = modelDownloadState{ID: spec.ID, Running: true, Message: "Downloading " + spec.Name}
 	a.dlMu.Unlock()
 
+	phase := func(msg string) {
+		a.dlMu.Lock()
+		if a.dlGen == gen {
+			a.dlState.Message = msg
+		}
+		a.dlMu.Unlock()
+	}
 	go func() {
 		_, err := ensureModel(ctx, a.modelsDir, spec, language, func(done, total int64) {
 			a.dlMu.Lock()
@@ -131,7 +140,7 @@ func (a *App) startModelDownload(spec modelSpec, language string) {
 				a.dlState.Progress = float64(done) / float64(total)
 			}
 			a.dlMu.Unlock()
-		})
+		}, phase)
 		a.dlMu.Lock()
 		if a.dlGen == gen {
 			a.dlState.Running = false

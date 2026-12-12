@@ -295,7 +295,7 @@ func (m modelSet) command(ctx context.Context, wav string, threads int) *exec.Cm
 
 // ensureModel returns a usable model, downloading and extracting it when
 // needed. progress reports downloaded bytes.
-func ensureModel(ctx context.Context, modelsRoot string, spec modelSpec, language string, progress func(done, total int64)) (modelSet, error) {
+func ensureModel(ctx context.Context, modelsRoot string, spec modelSpec, language string, progress func(done, total int64), phase func(string)) (modelSet, error) {
 	set := modelSet{Spec: spec, Dir: spec.dir(modelsRoot), Lang: language}
 	if spec.ready(set.Dir) {
 		return set, nil
@@ -309,6 +309,10 @@ func ensureModel(ctx context.Context, modelsRoot string, spec modelSpec, languag
 		return set, err
 	}
 	defer os.Remove(archive)
+
+	if phase != nil {
+		phase("Installing model")
+	}
 
 	extractDir, err := os.MkdirTemp(modelsRoot, ".extract-")
 	if err != nil {
