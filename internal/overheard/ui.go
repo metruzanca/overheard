@@ -187,6 +187,11 @@ func (u *ui) releaseMedia() {
 func (u *ui) onPageChanged(name string) {
 	if name != "sessions" {
 		u.releaseMedia()
+		// Drop the transcript text with the page. It is re-rendered from disk
+		// when the selection comes back.
+		u.buffer.SetText("", -1)
+		u.renderedID = ""
+		u.renderedSt = ""
 		return
 	}
 	if u.selected != nil {

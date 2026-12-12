@@ -11,6 +11,7 @@ finish-args:
   - --socket=fallback-x11
   - --share=ipc
   - --env=GSK_RENDERER=cairo
+  - --env=MALLOC_ARENA_MAX=2
   - --filesystem=xdg-music:create
   - --talk-name=org.kde.StatusNotifierWatcher
 

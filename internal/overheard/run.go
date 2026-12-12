@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,14 @@ func (a *App) RunGUI(hidden bool) {
 	if glib.Getenv("GSK_RENDERER") == "cairo" {
 		addEnvFlag("GDK_DISABLE", "gl")
 	}
+	// Cap glibc's per-thread arenas. With the GStreamer and GTK thread pools
+	// this trims anonymous memory, and the app does no heavy allocation.
+	if glib.Getenv("MALLOC_ARENA_MAX") == "" {
+		glib.Setenv("MALLOC_ARENA_MAX", "2", true)
+	}
+	// The UI is idle most of the time, so collect a smaller heap in exchange
+	// for a little more GC work.
+	debug.SetGCPercent(50)
 
 	for _, tool := range pipelineTools {
 		if err := requireTool(tool); err != nil {
