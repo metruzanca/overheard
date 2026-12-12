@@ -1,6 +1,6 @@
 # Overheard
 
-A local meeting recorder for GNOME. It captures the default microphone and the monitor of the default audio output as two separate tracks, archives them as Opus, and transcribes them locally with NVIDIA Parakeet Unified EN 0.6B through sherpa-onnx.
+A local meeting recorder for GNOME. It captures the default microphone and the monitor of the default audio output as two separate tracks, archives them as Opus, and transcribes them locally with NVIDIA Parakeet Unified EN 0.6B through sherpa-onnx. Speaker identification can label who spoke on each track.
 
 Nothing leaves the machine.
 
@@ -31,7 +31,9 @@ The Settings page pins a microphone and a system output. Automatic follows the d
 
 Transcription models live on the same page. Each card shows a description, an accuracy and speed guide, its languages, and the size on disk or to download. Parakeet is English only; Whisper Base and Whisper Small cover about 99 languages with automatic detection; SenseVoice covers Chinese, English, Japanese, Korean and Cantonese. Downloading a model does not switch to it; select a downloaded card to make it active. Multilingual models also expose a language picker, with automatic detection as the default.
 
-In the Sessions page, select a session to read it and play it back. The pane shows which model produced the transcript. Re-transcribe opens a model picker and runs the recording through another installed model; the new transcript replaces the current one, so you can compare models on real audio. The same pane can open its folder or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted.
+Speaker identification is a switch on the same page. It is off by default; turning it on downloads a 45 MB model pack in the background. Recording and transcription keep working while it downloads, and a failed download leaves the transcript in place with a note.
+
+In the Sessions page, select a session to read it and play it back. The pane shows which model produced the transcript. Re-transcribe opens a model picker and runs the recording through another installed model; the new transcript replaces the current one, so you can compare models on real audio. The same pane can open its folder or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted. When a transcript has speaker labels, click a name above the text to rename it for that session.
 
 ## Layout
 
@@ -46,8 +48,8 @@ $XDG_MUSIC_DIR/overheard/sessions/20261209-104256/
   mic.opus          your side, 48 kHz stereo
   system.opus       what the computer played
   mix.opus          derived mix for in-app playback
-  transcript.json   segments with origin, start, end, text
-  transcript.md     dialogue only, labeled Me and Them
+  transcript.json   segments with origin, speaker, start, end, text
+  transcript.md     dialogue only, labeled by speaker
 ```
 
 The music folder defaults to `~/Music` and follows the XDG user directory when
@@ -70,6 +72,8 @@ overheard show <session> --json
 
 overheard record --model sensevoice-small --language zh --duration 30s
 overheard transcribe <session> --model whisper-base --language en
+overheard record --diarize --duration 30s
+overheard transcribe <session> --no-diarize
 ```
 
 Use the session ID or a session directory path. From the Flatpak, run the
@@ -83,11 +87,13 @@ exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 - Parts are raw 48 kHz stereo PCM until Stop, then assembled with silence gaps into one timeline per track.
 - ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition.
 - sherpa-onnx decodes each track, tokens are grouped into segments at pauses and sentence boundaries, and both tracks are merged by timestamp.
+- With speaker identification on, sherpa-onnx diarizes each track before decoding. Segments break where the speaker changes, and labels default to Me or Them when a track has one voice.
 
 ## Known limits
 
 - The default model is English only. Choose a Whisper or SenseVoice model in Settings for other languages.
+- Speaker identification clusters each track on its own. The same person on the microphone and in the system audio gets two labels, and overlapping voices are split as best the model can.
 - Use headphones. With speakers, the mic records the system audio too and words appear twice.
-- Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time.
+- Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time. Speaker identification adds roughly a tenth to a third of the audio duration per track.
 - The intermediate WAV has a 4 GB limit, roughly six hours per session.
 - Requires the PulseAudio compatibility service (`pipewire-pulse`).

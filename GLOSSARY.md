@@ -34,18 +34,24 @@ The vocabulary of Overheard. One recording product, one language.
 
 ## Segment
 
-**What it is**: A timestamped span of recognized speech on one track, produced by grouping recognized tokens at pauses and sentence boundaries.
+**What it is**: A timestamped span of recognized speech on one track, produced by grouping recognized tokens at pauses, sentence boundaries and speaker changes.
 
 **Not**: An utterance in the acoustic sense. Adjacent segments may be one breath group split for readability.
 
+## Speaker
+
+**What it is**: A display identity for one voice on one track, produced by diarization and named for the session. A track with one voice stays Me or Them; several voices become Me 1, Me 2 or Them 1, Them 2. Names can be changed per session.
+
+**Not**: A person across tracks. Each track is clustered on its own, so the same person on the microphone and in the system audio has two identities.
+
 ## Transcript
 
-**What it is**: The segments from both tracks, ordered by time and labeled by origin. The portable form is `transcript.md`; the structured form is `transcript.json`.
+**What it is**: The segments from both tracks, ordered by time and labeled by speaker. The portable form is `transcript.md`; the structured form is `transcript.json`.
 
 **Not**: A verbatim record of everything audible. It contains only what the model recognized.
 
 ## Model
 
-**What it is**: The local speech recognition package. Currently Parakeet Unified EN 0.6B, English only, run through sherpa-onnx.
+**What it is**: The local speech recognition package. Currently Parakeet Unified EN 0.6B, English only, run through sherpa-onnx. Speaker identification uses a separate segmentation and embedding pack.
 
 **Not**: A cloud service. No audio leaves the machine.
