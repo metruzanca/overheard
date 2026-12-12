@@ -1,6 +1,6 @@
 # Overheard
 
-A local meeting recorder for GNOME. It captures the default microphone and the monitor of the default audio output as two separate tracks, archives them as Opus, and transcribes them locally with NVIDIA Parakeet Unified EN 0.6B through sherpa-onnx. Speaker identification can label who spoke on each track.
+A local meeting recorder for GNOME and KDE Plasma. The window is plain GTK4/libadwaita, so it runs on most other Linux desktops too. It captures the default microphone and the monitor of the default audio output as two separate tracks, archives them as Opus, and transcribes them locally with NVIDIA Parakeet Unified EN 0.6B through sherpa-onnx. Speaker identification can label who spoke on each track.
 
 Nothing leaves the machine.
 
@@ -12,7 +12,7 @@ flatpak remote-add --if-not-exists --user overheard https://metruzanca.github.io
 flatpak install --user overheard io.github.metruzanca.Overheard
 ```
 
-Updates arrive through `flatpak update` and GNOME Software. Speech models are chosen and downloaded in Settings and verified with pinned SHA-256 checksums. The default, Parakeet Unified EN 0.6B, is about 500 MB.
+Updates arrive through `flatpak update`, GNOME Software or KDE Discover. Speech models are chosen and downloaded in Settings and verified with pinned SHA-256 checksums. The default, Parakeet Unified EN 0.6B, is about 500 MB.
 
 The Flatpak also installs the command line interface on your `PATH` as
 `io.github.metruzanca.Overheard`. Link it to the shorter name if you like:
@@ -97,3 +97,4 @@ exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 - Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time. Speaker identification adds roughly a tenth to a third of the audio duration per track.
 - The intermediate WAV has a 4 GB limit, roughly six hours per session.
 - Requires the PulseAudio compatibility service (`pipewire-pulse`).
+- The tray icon needs a StatusNotifierItem host. KDE Plasma, Cinnamon, LXQt and Budgie provide one, GNOME needs the AppIndicator extension, and XFCE or MATE need a panel plugin. Without a host the app still records from the window, but closing the window quits the recorder, and the Record page says so. Plasma recolors the symbolic idle icon to match its panel; GNOME gets the white icon because its top bar stays dark.

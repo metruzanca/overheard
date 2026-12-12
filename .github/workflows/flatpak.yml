@@ -100,7 +100,7 @@ jobs:
               <pre>flatpak remote-add --if-not-exists --user overheard https://metruzanca.github.io/overheard/io.github.metruzanca.Overheard.flatpakrepo</pre>
               <p>Install the app:</p>
               <pre>flatpak install --user overheard io.github.metruzanca.Overheard</pre>
-              <p>Updates arrive through <code>flatpak update</code> and GNOME Software.</p>
+              <p>Updates arrive through <code>flatpak update</code>, GNOME Software or KDE Discover.</p>
               <p><a href="https://github.com/metruzanca/overheard">Source code</a></p>
             </body>
           </html>
