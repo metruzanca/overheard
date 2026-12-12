@@ -1,7 +1,7 @@
 # 0005. Play recordings in a subprocess
 
 Date: 2026-12-12
-Status: Accepted
+Status: Superseded by [0006](0006-defer-the-media-pipeline.md)
 
 ## Context
 

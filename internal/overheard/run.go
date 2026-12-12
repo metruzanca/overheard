@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,24 @@ func idle(fn func()) {
 	glib.IdleAdd(&cb, 0)
 }
 
+// addEnvFlag appends flag to a colon-separated environment variable unless it
+// is already present. It uses the GLib environment so GTK and GDK see it.
+func addEnvFlag(name, flag string) {
+	current := glib.Getenv(name)
+	if current == "" {
+		glib.Setenv(name, flag, true)
+		return
+	}
+	for _, f := range strings.FieldsFunc(current, func(r rune) bool {
+		return r == ':' || r == ',' || r == ' '
+	}) {
+		if f == flag {
+			return
+		}
+	}
+	glib.Setenv(name, current+":"+flag, true)
+}
+
 // releaseIdle drops a one-shot callback once it has run. Without this the
 // keep-alive slice grows for the whole process lifetime, which matters for an
 // app that lives in the tray for days.
@@ -62,8 +81,14 @@ func (a *App) RunGUI(hidden bool) {
 	// renderer so GTK does not load the Vulkan/GL driver stack, which costs
 	// about 100 MB of RSS for work a software rasterizer does just as well
 	// here. An explicit value from the user or the desktop wins.
-	if os.Getenv("GSK_RENDERER") == "" {
-		os.Setenv("GSK_RENDERER", "cairo")
+	if glib.Getenv("GSK_RENDERER") == "" {
+		glib.Setenv("GSK_RENDERER", "cairo", true)
+	}
+	// GTK's media backend creates a GDK GL context for the audio player's
+	// video sink even when the media has no video. With the cairo renderer
+	// nothing else needs GL, so disable it and let the sink use its CPU path.
+	if glib.Getenv("GSK_RENDERER") == "cairo" {
+		addEnvFlag("GDK_DISABLE", "gl")
 	}
 
 	for _, tool := range pipelineTools {
