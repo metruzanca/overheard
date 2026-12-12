@@ -9,6 +9,7 @@ import (
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/glib"
+	"codeberg.org/puregotk/puregotk/v4/gobject"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"codeberg.org/puregotk/puregotk/v4/pango"
 )
@@ -25,24 +26,22 @@ type ui struct {
 	progress     *gtk.ProgressBar
 	progressText *gtk.Label
 
-	stack      *adw.ViewStack
-	list       *gtk.ListBox
-	rows       []sessionSummary
-	title      *gtk.Label
-	buffer     *gtk.TextBuffer
-	mediaSlot  *gtk.Box
-	playButton *gtk.Button
-	controls   *gtk.MediaControls
-	media      *gtk.MediaFile
-	reveal     *gtk.Button
-	retry      *gtk.Button
-	delete     *gtk.Button
+	stack     *adw.ViewStack
+	list      *gtk.ListBox
+	rows      []sessionSummary
+	title     *gtk.Label
+	buffer    *gtk.TextBuffer
+	mediaSlot *gtk.Box
+	controls  *gtk.MediaControls
+	media     *gtk.MediaFile
+	reveal    *gtk.Button
+	retry     *gtk.Button
+	delete    *gtk.Button
 
 	keep       []any
 	selected   *sessionSummary
 	mediaDir   string
-	playDir    string
-	playPath   string
+	page       string
 	renderedID string
 	renderedSt string
 	rec        *recorder
@@ -68,6 +67,24 @@ func buildUI(app *App, gapp *adw.Application) *ui {
 
 	switcher := adw.NewViewSwitcher()
 	switcher.SetStack(stack)
+
+	// The player is only useful on the Sessions page. Release it when the
+	// user leaves and rebuild it if they come back.
+	u.page = stack.GetVisibleChildName()
+	var onNotify func(gobject.Object, uintptr)
+	onNotify = func(gobject.Object, uintptr) {
+		if u.dead.Load() {
+			return
+		}
+		name := u.stack.GetVisibleChildName()
+		if name == u.page {
+			return
+		}
+		u.page = name
+		u.onPageChanged(name)
+	}
+	u.stack.ConnectNotify(&onNotify)
+	u.keep = append(u.keep, &onNotify)
 
 	header := adw.NewHeaderBar()
 	header.SetTitleWidget(&switcher.Widget)
@@ -106,7 +123,7 @@ func (u *ui) destroy() {
 		glib.SourceRemove(u.timer)
 		u.timer = 0
 	}
-	u.dropMedia()
+	u.releaseMedia()
 	u.controls = nil
 	u.buffer = nil
 	u.rows = nil
@@ -126,24 +143,11 @@ func (u *ui) scheduleRefresh() {
 	u.idle(u.refreshSessions)
 }
 
-// play creates the media pipeline on first use and starts the selected
-// recording. This is the only place that touches GtkMediaFile, so browsing
-// sessions never pays for it.
-func (u *ui) play() {
-	if u.playPath == "" {
-		return
-	}
-	if u.media == nil || u.mediaDir != u.playDir {
-		u.setupMedia(u.playPath, u.playDir, true)
-		return
-	}
-	u.media.Play()
-}
-
-func (u *ui) setupMedia(path, dir string, autoplay bool) {
-	if u.media != nil {
-		u.media.Pause()
-	}
+// setupMedia prepares the player for one session. The controls are created on
+// first use; after that the same widget gets a new stream. The pipeline is
+// started by the controls, not here.
+func (u *ui) setupMedia(path, dir string) {
+	u.releaseMedia()
 	u.media = gtk.NewMediaFileForFilename(path)
 	u.media.SetLoop(false)
 	u.mediaDir = dir
@@ -155,22 +159,38 @@ func (u *ui) setupMedia(path, dir string, autoplay bool) {
 		u.controls.SetMediaStream(&u.media.MediaStream)
 	}
 	u.controls.SetVisible(true)
-	u.playButton.SetVisible(false)
-	if autoplay {
-		u.media.Play()
-	}
 }
 
-// dropMedia stops playback and releases the stream so the player state does
-// not outlive the window.
-func (u *ui) dropMedia() {
+// releaseMedia stops the stream and drops every reference to it. puregotk
+// wrappers are not unref'd by the Go GC, so the MediaFile must be released by
+// hand or its GstPlay pipeline stays alive for the rest of the process.
+func (u *ui) releaseMedia() {
+	if u.media == nil && u.controls == nil {
+		return
+	}
 	if u.media != nil {
 		u.media.Pause()
+		if u.controls != nil {
+			u.controls.SetMediaStream(nil)
+		}
+		u.media.Unref()
 		u.media = nil
 	}
 	u.mediaDir = ""
 	if u.controls != nil {
 		u.controls.SetVisible(false)
+	}
+}
+
+// onPageChanged releases the player when the Sessions page is left and
+// rebuilds it for the current selection when the page comes back.
+func (u *ui) onPageChanged(name string) {
+	if name != "sessions" {
+		u.releaseMedia()
+		return
+	}
+	if u.selected != nil {
+		u.showDetail(*u.selected)
 	}
 }
 
@@ -265,21 +285,10 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.title.SetEllipsize(pango.EllipsizeEndValue)
 	detail.Append(&u.title.Widget)
 
-	// The media pipeline is created on the first Play. Selecting a session
-	// only records where its audio lives, so reading transcripts never loads
-	// GStreamer or the graphics stack it drags in.
+	// The media controls are built for the first playable session and then
+	// reused. Switching pages releases their stream.
 	u.mediaSlot = gtk.NewBox(gtk.OrientationVerticalValue, 0)
 	detail.Append(&u.mediaSlot.Widget)
-
-	u.playButton = gtk.NewButtonWithLabel("Play recording")
-	u.playButton.AddCssClass("suggested-action")
-	u.playButton.SetHalign(gtk.AlignStartValue)
-	u.playButton.SetVisible(false)
-	var onPlay func(gtk.Button)
-	onPlay = func(gtk.Button) { u.play() }
-	u.keep = append(u.keep, &onPlay)
-	u.playButton.ConnectClicked(&onPlay)
-	u.mediaSlot.Append(&u.playButton.Widget)
 
 	textScroll := gtk.NewScrolledWindow()
 	textScroll.SetVexpand(true)
@@ -531,12 +540,9 @@ func (u *ui) clearDetail() {
 	u.selected = nil
 	u.renderedID = ""
 	u.renderedSt = ""
-	u.dropMedia()
-	u.playDir = ""
-	u.playPath = ""
+	u.releaseMedia()
 	u.title.SetLabel("Select a session")
 	u.buffer.SetText("", -1)
-	u.playButton.SetVisible(false)
 	u.retry.SetVisible(false)
 	u.reveal.SetVisible(false)
 	u.delete.SetVisible(false)
@@ -561,7 +567,7 @@ func (u *ui) confirmDelete(s sessionSummary) {
 			return
 		}
 		if s.Dir == u.mediaDir {
-			u.dropMedia()
+			u.releaseMedia()
 		}
 		if err := u.app.deleteSession(s.Dir); err != nil {
 			u.showError(err.Error())
@@ -660,31 +666,13 @@ func (u *ui) showDetail(s sessionSummary) {
 	}
 
 	mix := filepath.Join(s.Dir, "mix.opus")
-	playable := s.HasAudio && fileExists(mix)
-	u.playDir = s.Dir
-	u.playPath = ""
-	if playable {
-		u.playPath = mix
-	}
-	// Until the first Play there is no pipeline and no controls, so offer a
-	// button. Once the pipeline exists, keep the controls around for any
-	// playable session and just swap the stream.
-	if u.controls == nil {
-		u.playButton.SetVisible(playable)
-	} else if playable {
+	if s.HasAudio && fileExists(mix) {
 		if u.mediaDir != s.Dir {
-			u.setupMedia(mix, s.Dir, false)
+			u.setupMedia(mix, s.Dir)
 		}
 		u.controls.SetVisible(true)
-		u.playButton.SetVisible(false)
 	} else {
-		if u.media != nil {
-			u.media.Pause()
-		}
-		u.media = nil
-		u.mediaDir = ""
-		u.controls.SetVisible(false)
-		u.playButton.SetVisible(false)
+		u.releaseMedia()
 	}
 
 	if u.renderedID == s.Dir && u.renderedSt == s.Status {

@@ -1,7 +1,7 @@
 # 0006. Defer the media pipeline and disable GDK GL for playback
 
 Date: 2026-12-12
-Status: Accepted
+Status: Superseded by [0007](0007-always-show-media-controls.md)
 
 ## Context
 
