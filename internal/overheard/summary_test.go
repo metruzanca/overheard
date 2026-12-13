@@ -309,7 +309,7 @@ func TestLoadSessionsReadsSummary(t *testing.T) {
 	}
 }
 
-func TestSetSummaryConfigStoresKeyPrivately(t *testing.T) {
+func TestSetSummaryConfigStoresKey(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("OVERHEARD_SUMMARY_API_KEY", "")
 	t.Setenv("OVERHEARD_SUMMARY_BASE_URL", "")
@@ -320,7 +320,7 @@ func TestSetSummaryConfigStoresKeyPrivately(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := a.summaryConfigView()
-	if !view.Ready || !view.HasKey {
+	if !view.Ready || view.APIKey != "secret" {
 		t.Errorf("view = %+v", view)
 	}
 	path, err := secretsPath()
@@ -341,14 +341,13 @@ func TestSetSummaryConfigStoresKeyPrivately(t *testing.T) {
 	if data, err := os.ReadFile(settingsFile); err == nil && strings.Contains(string(data), "secret") {
 		t.Error("the API key must not be written to settings.json")
 	}
-	if data, err := json.Marshal(view); err != nil || strings.Contains(string(data), "secret") {
-		t.Error("the config view must not carry the API key")
-	}
-	if err := a.clearSummaryKey(); err != nil {
+	// Clearing the fields removes the key, which is how Settings turns the
+	// feature off.
+	if err := a.setSummaryConfig("", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if a.summaryConfigView().HasKey {
-		t.Error("key should be cleared")
+	if view := a.summaryConfigView(); view.APIKey != "" || view.Ready {
+		t.Errorf("view after clearing = %+v", view)
 	}
 }
 

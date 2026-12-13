@@ -138,12 +138,13 @@ func (c summaryConfig) ready() bool {
 	return strings.TrimSpace(c.BaseURL) != "" && strings.TrimSpace(c.Model) != ""
 }
 
-// summaryConfigView is the daemon's answer for the window. The key is reduced
-// to a boolean.
+// summaryConfigView is the daemon's answer for the window. The key is included
+// because Settings shows it; both processes run as the same user and talk over
+// the session bus.
 type summaryConfigView struct {
 	BaseURL   string            `json:"baseURL"`
 	Model     string            `json:"model"`
-	HasKey    bool              `json:"hasKey"`
+	APIKey    string            `json:"apiKey"`
 	Template  string            `json:"template"`
 	Templates []summaryTemplate `json:"templates"`
 	Ready     bool              `json:"ready"`
@@ -288,15 +289,15 @@ func (a *App) summaryConfigView() summaryConfigView {
 	return summaryConfigView{
 		BaseURL:   cfg.BaseURL,
 		Model:     cfg.Model,
-		HasKey:    cfg.APIKey != "",
+		APIKey:    cfg.APIKey,
 		Template:  cfg.Template,
 		Templates: a.allSummaryTemplates(),
 		Ready:     cfg.ready(),
 	}
 }
 
-// setSummaryConfig validates and stores the endpoint. An empty apiKey keeps
-// the stored key, so the window never has to send it back.
+// setSummaryConfig validates and stores the endpoint. An empty apiKey clears
+// the stored key, which is how Settings removes one.
 func (a *App) setSummaryConfig(baseURL, model, apiKey string) error {
 	baseURL = strings.TrimSpace(baseURL)
 	model = strings.TrimSpace(model)
@@ -317,19 +318,11 @@ func (a *App) setSummaryConfig(baseURL, model, apiKey string) error {
 	if err := cfg.save(); err != nil {
 		return err
 	}
-	if apiKey != "" {
-		sec := loadSecrets()
-		sec.SummaryAPIKey = apiKey
-		if err := sec.save(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (a *App) clearSummaryKey() error {
 	sec := loadSecrets()
-	sec.SummaryAPIKey = ""
+	if sec.SummaryAPIKey == apiKey {
+		return nil
+	}
+	sec.SummaryAPIKey = apiKey
 	return sec.save()
 }
 

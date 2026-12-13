@@ -79,11 +79,12 @@ type ui struct {
 	summarySelected string
 	summarySyncing  bool
 
-	summaryGroup    *adw.PreferencesGroup
-	summaryBaseRow  *adw.EntryRow
-	summaryModelRow *adw.EntryRow
-	summaryKeyRow   *adw.PasswordEntryRow
-	summarySaveRow  *adw.ActionRow
+	summaryGroup         *adw.PreferencesGroup
+	summaryBaseRow       *adw.EntryRow
+	summaryModelRow      *adw.EntryRow
+	summaryKeyRow        *adw.EntryRow
+	summaryConfigSyncing bool
+	summaryDirty         bool
 
 	downloadedGroup   *adw.PreferencesGroup
 	availableGroup    *adw.PreferencesGroup
@@ -185,6 +186,7 @@ func (u *ui) idle(fn func()) {
 // destroy tears the window down and drops the widget tree so a closed window
 // costs nothing while the tray keeps the app alive.
 func (u *ui) destroy() {
+	u.saveSummaryConfig(true)
 	if u.dead.Swap(true) {
 		return
 	}
@@ -254,6 +256,9 @@ func (u *ui) releaseMedia() {
 // onPageChanged releases the player when the Sessions page is left and
 // rebuilds it for the current selection when the page comes back.
 func (u *ui) onPageChanged(name string) {
+	if name != "settings" {
+		u.saveSummaryConfig(true)
+	}
 	if name == "sessions" {
 		if u.selected != nil {
 			u.showDetail(*u.selected)
@@ -564,7 +569,7 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 
 	u.summaryGroup = adw.NewPreferencesGroup()
 	u.summaryGroup.SetTitle("Meeting summaries")
-	u.summaryGroup.SetDescription("Optional. After transcription, the text of the transcript is sent to an OpenAI-compatible chat completions endpoint you choose. Audio never leaves the machine. The key is stored in your config folder with owner-only permissions.")
+	u.summaryGroup.SetDescription("Optional. After transcription, the text of the transcript is sent to an OpenAI-compatible chat completions endpoint you choose. Audio never leaves the machine. The key is stored in the app's config folder with owner-only permissions. Changes save as you type.")
 
 	u.summaryBaseRow = adw.NewEntryRow()
 	u.summaryBaseRow.SetTitle("Endpoint URL")
@@ -576,30 +581,22 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	u.summaryModelRow.SetShowApplyButton(false)
 	u.summaryGroup.Add(&u.summaryModelRow.Widget)
 
-	u.summaryKeyRow = adw.NewPasswordEntryRow()
+	u.summaryKeyRow = adw.NewEntryRow()
 	u.summaryKeyRow.SetTitle("API key")
 	u.summaryKeyRow.SetShowApplyButton(false)
-	u.summaryGroup.Add(&u.summaryKeyRow.EntryRow.Widget)
+	u.summaryGroup.Add(&u.summaryKeyRow.Widget)
 
-	u.summarySaveRow = adw.NewActionRow()
-	u.summarySaveRow.SetTitle("Save endpoint")
-	u.summarySaveRow.SetSubtitle("Base URL and model are required, for example https://api.openai.com/v1 with gpt-4o-mini. The key is optional for local servers.")
-	saveSummary := gtk.NewButtonWithLabel("Save")
-	saveSummary.AddCssClass("suggested-action")
-	var onSaveSummary func(gtk.Button)
-	onSaveSummary = func(gtk.Button) { u.saveSummaryConfig() }
-	saveSummary.ConnectClicked(&onSaveSummary)
-	u.keep = append(u.keep, &onSaveSummary)
-	u.summarySaveRow.AddSuffix(&saveSummary.Widget)
+	for _, row := range []*adw.EntryRow{u.summaryBaseRow, u.summaryModelRow, u.summaryKeyRow} {
+		var onNotify func(gobject.Object, uintptr)
+		onNotify = func(gobject.Object, uintptr) { u.summaryConfigEdited() }
+		row.ConnectNotify(&onNotify)
+		u.keep = append(u.keep, &onNotify)
 
-	clearKey := gtk.NewButtonWithLabel("Remove key")
-	clearKey.AddCssClass("flat")
-	var onClearKey func(gtk.Button)
-	onClearKey = func(gtk.Button) { u.clearSummaryKey() }
-	clearKey.ConnectClicked(&onClearKey)
-	u.keep = append(u.keep, &onClearKey)
-	u.summarySaveRow.AddSuffix(&clearKey.Widget)
-	u.summaryGroup.Add(&u.summarySaveRow.Widget)
+		var onActivated func(adw.EntryRow)
+		onActivated = func(adw.EntryRow) { u.saveSummaryConfig(true) }
+		row.ConnectEntryActivated(&onActivated)
+		u.keep = append(u.keep, &onActivated)
+	}
 	page.Add(u.summaryGroup)
 
 	templateGroup := adw.NewPreferencesGroup()
@@ -1119,14 +1116,12 @@ func (u *ui) refreshSummaryConfig() {
 	u.summaryRow.SetVisible(view.Ready)
 
 	if u.summaryBaseRow != nil {
+		u.summaryConfigSyncing = true
 		u.summaryBaseRow.SetText(view.BaseURL)
 		u.summaryModelRow.SetText(view.Model)
-		u.summaryKeyRow.SetText("")
-		if view.HasKey {
-			u.summarySaveRow.SetSubtitle("A key is stored. Leave the key empty to keep it, or type a new one.")
-		} else {
-			u.summarySaveRow.SetSubtitle("Base URL and model are required, for example https://api.openai.com/v1 with gpt-4o-mini. The key is optional for local servers.")
-		}
+		u.summaryKeyRow.SetText(view.APIKey)
+		u.summaryConfigSyncing = false
+		u.summaryDirty = false
 	}
 	if u.selected != nil {
 		u.showDetail(*u.selected)
@@ -1175,32 +1170,47 @@ func (u *ui) setSummarySelection(id string) {
 	u.summarySelected = id
 }
 
-func (u *ui) saveSummaryConfig() {
-	if u.summaryBaseRow == nil {
+func (u *ui) summaryConfigEdited() {
+	if u.summaryConfigSyncing {
 		return
 	}
-	base := u.summaryBaseRow.GetText()
-	model := u.summaryModelRow.GetText()
-	key := u.summaryKeyRow.GetText()
-	go func() {
-		err := u.client.SetSummaryConfig(base, model, key)
-		u.idle(func() {
-			if err != nil {
-				u.showError(err.Error())
-				return
-			}
-			u.refreshSummaryConfig()
-		})
-	}()
+	u.summaryDirty = true
 }
 
-func (u *ui) clearSummaryKey() {
-	go func() {
-		if err := u.client.ClearSummaryKey(); err != nil {
-			u.idle(func() { u.showError(err.Error()) })
+// saveSummaryConfig writes the endpoint as the user types. Incomplete values
+// are left alone until they can parse, so a half-typed URL never raises an
+// error. force is set on Enter, page changes and window close, where one clear
+// message is better than silently keeping the old endpoint.
+func (u *ui) saveSummaryConfig(force bool) {
+	if !u.summaryDirty || u.summaryBaseRow == nil {
+		return
+	}
+	base := strings.TrimSpace(u.summaryBaseRow.GetText())
+	model := strings.TrimSpace(u.summaryModelRow.GetText())
+	key := u.summaryKeyRow.GetText()
+
+	if base != "" || model != "" {
+		valid := base != "" && model != "" && validateSummaryURL(base) == nil
+		if !valid {
+			if !force {
+				return
+			}
+			u.summaryDirty = false
+			u.showError("Set an http or https endpoint URL and a model, or clear both to turn summaries off.")
 			return
 		}
-		u.idle(func() { u.refreshSummaryConfig() })
+	}
+	u.summaryDirty = false
+	if force {
+		if err := u.client.SetSummaryConfig(base, model, key); err != nil {
+			u.showError(err.Error())
+		}
+		return
+	}
+	go func() {
+		if err := u.client.SetSummaryConfig(base, model, key); err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+		}
 	}()
 }
 
@@ -1322,6 +1332,9 @@ func (u *ui) tick() {
 	}
 	if u.stack.GetVisibleChildName() == "settings" && u.ticks%2 == 0 {
 		u.updateModelProgress()
+	}
+	if u.summaryDirty {
+		u.saveSummaryConfig(false)
 	}
 }
 

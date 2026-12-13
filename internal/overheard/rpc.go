@@ -160,13 +160,6 @@ func (s *rpcServer) SetSummaryConfig(baseURL, model, apiKey string) *dbus.Error 
 	return nil
 }
 
-func (s *rpcServer) ClearSummaryKey() *dbus.Error {
-	if err := s.app.clearSummaryKey(); err != nil {
-		return dbus.MakeFailedError(err)
-	}
-	return nil
-}
-
 func (s *rpcServer) SetSummaryTemplate(id string) *dbus.Error {
 	if err := s.app.setSummaryTemplate(id); err != nil {
 		return dbus.MakeFailedError(err)
@@ -343,10 +336,6 @@ func (c *rpcClient) SummaryConfig() (summaryConfigView, error) {
 
 func (c *rpcClient) SetSummaryConfig(baseURL, model, apiKey string) error {
 	return c.obj.Call(daemonIface+".SetSummaryConfig", 0, baseURL, model, apiKey).Err
-}
-
-func (c *rpcClient) ClearSummaryKey() error {
-	return c.obj.Call(daemonIface+".ClearSummaryKey", 0).Err
 }
 
 func (c *rpcClient) SetSummaryTemplate(id string) error {

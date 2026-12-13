@@ -122,6 +122,8 @@ func RunGUI(sessionsDir, modelsDir string, hidden bool) {
 			self := u
 			var onClose func(gtk.Window) bool
 			onClose = func(gtk.Window) bool {
+				// Flush a summary endpoint typed just before closing.
+				self.saveSummaryConfig(true)
 				// Without a tray item there is nothing to bring the window
 				// back to, so the recorder should not outlive it. Quitting
 				// saves any audio first.
