@@ -1,4 +1,4 @@
-# 0011. Re-transcribe a session with a chosen model
+# 0011b. Re-transcribe a session with a chosen model
 
 Date: 2026-12-12
 Status: Accepted

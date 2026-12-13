@@ -1,4 +1,4 @@
-# 0012. Reduce microphone echo with the system track as reference
+# 0012b. Reduce microphone echo with the system track as reference
 
 Date: 2026-12-12
 Status: Accepted
