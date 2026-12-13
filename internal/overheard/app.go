@@ -33,6 +33,7 @@ type Status struct {
 	Diarize         bool         `json:"diarize"`
 	SummaryTemplate string       `json:"summaryTemplate"`
 	SummaryReady    bool         `json:"summaryReady"`
+	SummaryKeySet   bool         `json:"summaryKeySet"`
 }
 
 // App owns everything that outlives a single window: the model, the current
@@ -56,6 +57,10 @@ type App struct {
 	mic      DeviceStatus
 	system   DeviceStatus
 	cfg      settings
+
+	// summaryKeySet reports whether an API key is available, from secrets or
+	// the environment. The record page hides its template picker without one.
+	summaryKeySet bool
 
 	modelMu  sync.Mutex
 	dlMu     sync.Mutex
@@ -81,11 +86,12 @@ func New(sessionsDir, modelsDir string) *App {
 func NewWithContext(ctx context.Context, sessionsDir, modelsDir string) *App {
 	ctx, cancel := context.WithCancel(ctx)
 	return &App{
-		sessionsDir: sessionsDir,
-		modelsDir:   modelsDir,
-		ctx:         ctx,
-		cancel:      cancel,
-		cfg:         loadSettings(),
+		sessionsDir:   sessionsDir,
+		modelsDir:     modelsDir,
+		ctx:           ctx,
+		cancel:        cancel,
+		cfg:           loadSettings(),
+		summaryKeySet: availableSummaryKey(),
 	}
 }
 
@@ -209,6 +215,7 @@ func (a *App) Status() Status {
 		Diarize:         a.cfg.Diarize,
 		SummaryTemplate: a.cfg.SummaryTemplate,
 		SummaryReady:    a.cfg.SummaryBaseURL != "" && a.cfg.SummaryModel != "",
+		SummaryKeySet:   a.summaryKeySet,
 	}
 	if a.rec != nil {
 		st.Recording = true

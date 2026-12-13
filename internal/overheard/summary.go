@@ -296,6 +296,21 @@ func (a *App) summaryConfigView() summaryConfigView {
 	}
 }
 
+// availableSummaryKey reports whether a key is configured for summaries,
+// either on disk or through the environment.
+func availableSummaryKey() bool {
+	if strings.TrimSpace(os.Getenv("OVERHEARD_SUMMARY_API_KEY")) != "" {
+		return true
+	}
+	return strings.TrimSpace(loadSecrets().SummaryAPIKey) != ""
+}
+
+func (a *App) hasSummaryKey() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.summaryKeySet
+}
+
 // setSummaryConfig validates and stores the endpoint. An empty apiKey clears
 // the stored key, which is how Settings removes one.
 func (a *App) setSummaryConfig(baseURL, model, apiKey string) error {
@@ -319,11 +334,16 @@ func (a *App) setSummaryConfig(baseURL, model, apiKey string) error {
 		return err
 	}
 	sec := loadSecrets()
-	if sec.SummaryAPIKey == apiKey {
-		return nil
+	if sec.SummaryAPIKey != apiKey {
+		sec.SummaryAPIKey = apiKey
+		if err := sec.save(); err != nil {
+			return err
+		}
 	}
-	sec.SummaryAPIKey = apiKey
-	return sec.save()
+	a.mu.Lock()
+	a.summaryKeySet = apiKey != "" || strings.TrimSpace(os.Getenv("OVERHEARD_SUMMARY_API_KEY")) != ""
+	a.mu.Unlock()
+	return nil
 }
 
 func validateSummaryURL(raw string) error {
@@ -366,6 +386,12 @@ func (a *App) setSummaryTemplate(id string) error {
 func (a *App) autoSummarize(ctx context.Context, s *session, progress progressFunc) {
 	id := s.summaryTemplate()
 	if id == "" {
+		return
+	}
+	// The record page only offers a template when a key is set, so a session
+	// recorded without one should not try to summarize on its own. Manual
+	// summaries still work for a keyless local server.
+	if !a.hasSummaryKey() {
 		return
 	}
 	tpl, err := a.resolveSummaryTemplate(id)

@@ -618,7 +618,7 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 
 	templateGroup := adw.NewPreferencesGroup()
 	templateGroup.SetTitle("Summary templates")
-	templateGroup.SetDescription("The prompt behind each summary. Pick one on the Record page before a meeting, or from Summarize in Sessions.")
+	templateGroup.SetDescription("The prompt behind each summary. Pick one on the Record page before a meeting when an API key is set, or from Summarize in Sessions.")
 	for _, tpl := range builtinSummaryTemplates {
 		row := adw.NewActionRow()
 		row.SetTitle(tpl.Name)
@@ -1211,7 +1211,7 @@ func (u *ui) refreshSummaryConfig() {
 	u.summaryDrop.SetSelected(selected)
 	u.summarySyncing = false
 	u.summarySelected = view.Template
-	u.summaryRow.SetVisible(view.Ready)
+	u.summaryRow.SetVisible(view.Ready && view.APIKey != "")
 
 	if u.summaryBaseRow != nil {
 		u.summaryConfigSyncing = true
@@ -1457,11 +1457,19 @@ func (u *ui) applyStatus(st Status) {
 			u.recordModel.SetTooltipText("Selected in Settings › Downloaded models")
 		}
 	}
-	if u.summaryRow != nil && st.SummaryReady != u.summaryReady {
-		u.summaryReady = st.SummaryReady
-		u.summaryRow.SetVisible(st.SummaryReady)
-		if u.selected != nil {
-			u.showDetail(*u.selected)
+	if u.summaryRow != nil {
+		if st.SummaryReady != u.summaryReady {
+			u.summaryReady = st.SummaryReady
+			if u.selected != nil {
+				u.showDetail(*u.selected)
+			}
+		}
+		// Automatic summaries need a key, so the record page hides its
+		// template picker without one. Manual summaries from Sessions stay
+		// available for a keyless local server.
+		showRow := st.SummaryReady && st.SummaryKeySet
+		if u.summaryRow.GetVisible() != showRow {
+			u.summaryRow.SetVisible(showRow)
 		}
 	}
 	if u.summaryDrop != nil && st.SummaryTemplate != u.summarySelected {

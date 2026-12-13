@@ -323,6 +323,9 @@ func TestSetSummaryConfigStoresKey(t *testing.T) {
 	if !view.Ready || view.APIKey != "secret" {
 		t.Errorf("view = %+v", view)
 	}
+	if !a.hasSummaryKey() {
+		t.Error("the daemon should know a key is set")
+	}
 	path, err := secretsPath()
 	if err != nil {
 		t.Fatal(err)
@@ -348,6 +351,9 @@ func TestSetSummaryConfigStoresKey(t *testing.T) {
 	}
 	if view := a.summaryConfigView(); view.APIKey != "" || view.Ready {
 		t.Errorf("view after clearing = %+v", view)
+	}
+	if a.hasSummaryKey() {
+		t.Error("the daemon should know the key was cleared")
 	}
 }
 
@@ -427,6 +433,10 @@ func TestAutoSummarizeWritesSummary(t *testing.T) {
 
 func TestAutoSummarizeWithoutEndpointRecordsError(t *testing.T) {
 	a, s := summaryTestApp(t, "", "")
+	// A key without an endpoint is a misconfiguration, not a missing key.
+	if err := a.setSummaryConfig("", "", "key"); err != nil {
+		t.Fatal(err)
+	}
 	s.setSummaryTemplate("standup")
 
 	a.autoSummarize(context.Background(), s, nil)
@@ -436,6 +446,24 @@ func TestAutoSummarizeWithoutEndpointRecordsError(t *testing.T) {
 	}
 	if !strings.Contains(sf.Error, "no summary endpoint") {
 		t.Errorf("error = %q", sf.Error)
+	}
+}
+
+func TestAutoSummarizeSkipsWithoutKey(t *testing.T) {
+	called := false
+	srv := newTestSummaryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		io.WriteString(w, `{"choices":[{"message":{"content":"nope"}}]}`)
+	})
+	a, s := summaryTestApp(t, srv.URL, "")
+	s.setSummaryTemplate("general")
+
+	a.autoSummarize(context.Background(), s, nil)
+	if called {
+		t.Error("automatic summaries must not call the endpoint without a key")
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "summary.json")); !os.IsNotExist(err) {
+		t.Error("automatic summaries must not write a summary without a key")
 	}
 }
 
