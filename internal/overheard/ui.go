@@ -82,7 +82,7 @@ type ui struct {
 	summaryGroup         *adw.PreferencesGroup
 	summaryBaseRow       *adw.EntryRow
 	summaryModelRow      *adw.EntryRow
-	summaryKeyRow        *adw.EntryRow
+	summaryKeyRow        *adw.PasswordEntryRow
 	summaryConfigSyncing bool
 	summaryDirty         bool
 
@@ -581,12 +581,12 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	u.summaryModelRow.SetShowApplyButton(false)
 	u.summaryGroup.Add(&u.summaryModelRow.Widget)
 
-	u.summaryKeyRow = adw.NewEntryRow()
+	u.summaryKeyRow = adw.NewPasswordEntryRow()
 	u.summaryKeyRow.SetTitle("API key")
 	u.summaryKeyRow.SetShowApplyButton(false)
 	u.summaryGroup.Add(&u.summaryKeyRow.Widget)
 
-	for _, row := range []*adw.EntryRow{u.summaryBaseRow, u.summaryModelRow, u.summaryKeyRow} {
+	for _, row := range []*adw.EntryRow{u.summaryBaseRow, u.summaryModelRow, &u.summaryKeyRow.EntryRow} {
 		var onNotify func(gobject.Object, uintptr)
 		onNotify = func(gobject.Object, uintptr) { u.summaryConfigEdited() }
 		row.ConnectNotify(&onNotify)

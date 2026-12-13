@@ -38,10 +38,10 @@ one vendor, and without sending audio anywhere.
 - The API key lives in `secrets.json` in the app's config directory with mode
   `0600` (inside Flatpak, the sandbox's private config path). Keeping it out of
   `settings.json` matters because both processes rewrite that file for unrelated
-  settings. Settings shows the key in a plain entry, and the window fetches it
-  over the session bus on demand; both run as the same user. A keyring would
-  need `org.freedesktop.secrets` in the sandbox and a masked field, which is
-  more ceremony than this app needs.
+  settings. Settings keeps the key prefilled in a password entry, and the
+  window fetches it over the session bus on demand; both run as the same user.
+  A keyring would need `org.freedesktop.secrets` in the sandbox for more
+  ceremony than this app needs.
 - A summary is stored with the session as `summary.json` and `summary.md`. The
   record keeps the template, model, base URL, a SHA-256 of the transcript and
   any error, so a failed summary is visible without failing the recording and a
