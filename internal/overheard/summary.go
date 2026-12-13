@@ -300,6 +300,7 @@ func (a *App) summaryConfigView() summaryConfigView {
 func (a *App) setSummaryConfig(baseURL, model, apiKey string) error {
 	baseURL = strings.TrimSpace(baseURL)
 	model = strings.TrimSpace(model)
+	apiKey = strings.TrimSpace(apiKey)
 	if (baseURL == "") != (model == "") {
 		return errors.New("set both the endpoint URL and the model, or leave both empty")
 	}
