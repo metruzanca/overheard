@@ -43,12 +43,16 @@ func (s *rpcServer) Stop() *dbus.Error {
 }
 
 func (s *rpcServer) Retry(dir string) *dbus.Error {
-	go s.app.retry(dir)
+	if err := s.app.retry(dir); err != nil {
+		return dbus.MakeFailedError(err)
+	}
 	return nil
 }
 
 func (s *rpcServer) Retranscribe(dir, modelID, language string) *dbus.Error {
-	s.app.retranscribe(dir, modelID, language)
+	if err := s.app.retranscribe(dir, modelID, language); err != nil {
+		return dbus.MakeFailedError(err)
+	}
 	return nil
 }
 
@@ -122,6 +126,13 @@ func (s *rpcServer) DeleteModel(id string) *dbus.Error {
 
 func (s *rpcServer) SetDiarization(enabled bool) *dbus.Error {
 	if err := s.app.setDiarization(enabled); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
+func (s *rpcServer) SetEchoReduction(enabled bool) *dbus.Error {
+	if err := s.app.setEchoReduction(enabled); err != nil {
 		return dbus.MakeFailedError(err)
 	}
 	return nil
@@ -272,6 +283,10 @@ func (c *rpcClient) DeleteModel(id string) error {
 
 func (c *rpcClient) SetDiarization(enabled bool) error {
 	return c.obj.Call(daemonIface+".SetDiarization", 0, enabled).Err
+}
+
+func (c *rpcClient) SetEchoReduction(enabled bool) error {
+	return c.obj.Call(daemonIface+".SetEchoReduction", 0, enabled).Err
 }
 
 func (c *rpcClient) RenameSpeaker(dir, id, label string) error {

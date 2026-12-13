@@ -112,8 +112,9 @@ func (a *App) resolveTargets(ctx context.Context) (mic, system audioDevice, err 
 // download is not fatal: transcription continues with origin labels and the
 // transcript carries a warning.
 func (a *App) decodeSetupFor(m modelSet, progress progressFunc) decodeSetup {
-	setup := decodeSetup{Model: m}
-	if !a.settingsSnapshot().Diarize {
+	cfg := a.settingsSnapshot()
+	setup := decodeSetup{Model: m, EchoReduction: !cfg.DisableEchoReduction}
+	if !cfg.Diarize {
 		return setup
 	}
 	d, err := a.ensureDiarizationFor(progress)
@@ -124,6 +125,16 @@ func (a *App) decodeSetupFor(m modelSet, progress progressFunc) decodeSetup {
 	}
 	setup.Diarizer = &d
 	return setup
+}
+
+// setEchoReduction stores the audio processing switch. Echo reduction is on
+// unless this is set to false, so a fresh profile benefits without setup.
+func (a *App) setEchoReduction(enabled bool) error {
+	a.mu.Lock()
+	a.cfg.DisableEchoReduction = !enabled
+	cfg := a.cfg
+	a.mu.Unlock()
+	return cfg.save()
 }
 
 // ensureDiarizationFor serialises speaker model downloads with speech model
@@ -341,25 +352,29 @@ func (a *App) toggle() {
 }
 
 // retry re-runs the pipeline for an unfinished session with the active model.
-func (a *App) retry(dir string) {
-	a.retryWith(dir, a.selectedModel(), a.selectedLanguage())
+func (a *App) retry(dir string) error {
+	return a.retryWith(dir, a.selectedModel(), a.selectedLanguage())
 }
 
 // retranscribe re-runs a session with an explicit model, without changing the
 // active selection.
-func (a *App) retranscribe(dir, modelID, language string) {
+func (a *App) retranscribe(dir, modelID, language string) error {
 	spec, ok := modelByID(modelID)
 	if !ok {
 		spec = a.selectedModel()
 	}
-	a.retryWith(dir, spec, language)
+	return a.retryWith(dir, spec, language)
 }
 
-func (a *App) retryWith(dir string, spec modelSpec, language string) {
+func (a *App) retryWith(dir string, spec modelSpec, language string) error {
 	a.mu.Lock()
-	if a.busy || a.rec != nil {
+	if a.rec != nil {
 		a.mu.Unlock()
-		return
+		return fmt.Errorf("stop the recording first")
+	}
+	if a.busy {
+		a.mu.Unlock()
+		return fmt.Errorf("wait for the current session to finish")
 	}
 	a.busy = true
 	a.lastErr = ""
@@ -390,6 +405,7 @@ func (a *App) retryWith(dir string, spec modelSpec, language string) {
 			a.setError(err)
 		}
 	}()
+	return nil
 }
 
 func (a *App) recover(s *session, setup decodeSetup) error {
@@ -403,7 +419,7 @@ func (a *App) recoverSession(ctx context.Context, s *session, setup decodeSetup,
 		if len(parts) == 0 {
 			return fmt.Errorf("session %s has no audio to recover", s.Manifest.ID)
 		}
-		if err := finalizeAudio(ctx, s, parts, progress); err != nil {
+		if err := finalizeAudio(ctx, s, parts, setup.EchoReduction, progress); err != nil {
 			return err
 		}
 	}
@@ -512,7 +528,7 @@ func (a *App) shutdown() {
 
 		if r != nil {
 			parts := r.stop(context.Background())
-			if err := finalizeAudio(context.Background(), s, parts, nil); err != nil {
+			if err := finalizeAudio(context.Background(), s, parts, !a.settingsSnapshot().DisableEchoReduction, nil); err != nil {
 				logf("shutdown: %v", err)
 			} else {
 				s.setStatus(statusPending, "")

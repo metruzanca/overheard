@@ -19,7 +19,7 @@ func report(p progressFunc, frac float64, msg string) {
 
 // finalizeAudio turns the recorded parts into archived tracks and a playback
 // mix. It does not transcribe, so it can run quickly when the app quits.
-func finalizeAudio(ctx context.Context, s *session, parts []*part, progress progressFunc) error {
+func finalizeAudio(ctx context.Context, s *session, parts []*part, reduceEcho bool, progress progressFunc) error {
 	s.setParts(parts)
 	now := time.Now()
 	s.mu.Lock()
@@ -58,7 +58,13 @@ func finalizeAudio(ctx context.Context, s *session, parts []*part, progress prog
 
 	if archived == 2 {
 		report(progress, 0.7, "Mixing")
-		if err := mixTracks(trackPath(s.Dir, originMic), trackPath(s.Dir, originSystem), filepath.Join(s.Dir, "mix.opus")); err != nil {
+		err := mixTracks(trackPath(s.Dir, originMic), trackPath(s.Dir, originSystem), filepath.Join(s.Dir, "mix.opus"), reduceEcho)
+		if err != nil && reduceEcho {
+			// An old or minimal ffmpeg may lack anlms. Keep the recording.
+			logf("echo-reduced mix failed: %v; retrying without echo reduction", err)
+			err = mixTracks(trackPath(s.Dir, originMic), trackPath(s.Dir, originSystem), filepath.Join(s.Dir, "mix.opus"), false)
+		}
+		if err != nil {
 			return failSession(s, fmt.Errorf("mix tracks: %w", err))
 		}
 	} else {
@@ -82,11 +88,12 @@ type decodeSetup struct {
 	Model          modelSet
 	Diarizer       *diarizationSet
 	DiarizeWarning string
+	EchoReduction  bool
 }
 
 // finalizeSession archives the audio and then transcribes it.
 func finalizeSession(ctx context.Context, s *session, parts []*part, setup decodeSetup, progress progressFunc) error {
-	if err := finalizeAudio(ctx, s, parts, progress); err != nil {
+	if err := finalizeAudio(ctx, s, parts, setup.EchoReduction, progress); err != nil {
 		return err
 	}
 	return transcribeSession(ctx, s, setup, progress)
@@ -114,7 +121,8 @@ func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progr
 		warnings = append(warnings, setup.DiarizeWarning)
 	}
 
-	for i, origin := range origins {
+	asrPaths := make(map[string]string, len(origins))
+	for _, origin := range origins {
 		audio := trackPath(s.Dir, origin)
 		if !fileExists(audio) {
 			continue
@@ -122,6 +130,28 @@ func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progr
 		asr := filepath.Join(work, origin+"-16k.wav")
 		if err := makeASRWav(audio, asr); err != nil {
 			return failSession(s, fmt.Errorf("prepare %s audio: %w", origin, err))
+		}
+		asrPaths[origin] = asr
+	}
+
+	if setup.EchoReduction {
+		micASR, hasMic := asrPaths[originMic]
+		sysASR, hasSys := asrPaths[originSystem]
+		if hasMic && hasSys {
+			report(progress, 0.08, "Reducing microphone echo")
+			clean := filepath.Join(work, originMic+"-clean-16k.wav")
+			if err := reduceEcho(micASR, sysASR, clean); err != nil {
+				warnings = append(warnings, "Echo reduction was skipped: "+err.Error())
+			} else {
+				asrPaths[originMic] = clean
+			}
+		}
+	}
+
+	for i, origin := range origins {
+		asr, ok := asrPaths[origin]
+		if !ok {
+			continue
 		}
 
 		var labeler *speakerLabeler

@@ -49,7 +49,7 @@ func (a *App) Record(d time.Duration) error {
 
 	if interrupted {
 		// Archive the audio only. Transcription can be retried later.
-		if err := finalizeAudio(context.Background(), s, parts, progress); err != nil {
+		if err := finalizeAudio(context.Background(), s, parts, !a.settingsSnapshot().DisableEchoReduction, progress); err != nil {
 			return err
 		}
 		s.setStatus(statusPending, "")

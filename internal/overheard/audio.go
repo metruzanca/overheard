@@ -134,10 +134,32 @@ func makeASRWav(wav, out string) error {
 	return runFFmpeg("-i", wav, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out)
 }
 
-// mixTracks mixes the two archived tracks for in-app playback.
-func mixTracks(mic, system, out string) error {
+// reduceEcho subtracts the system track from the microphone before
+// recognition. anlms learns the delay and gain of the acoustic path, so the
+// reference comes first and the microphone second.
+func reduceEcho(mic, system, out string) error {
+	return runFFmpeg("-i", system, "-i", mic,
+		"-filter_complex", "[0:a][1:a]anlms=order=2048:mu=0.5:out_mode=o",
+		"-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out)
+}
+
+// mixFilter builds the playback filter graph. The echo-cancelled branch uses
+// the system track twice: once as the adaptive reference and once in the mix.
+func mixFilter(reduceEcho bool) string {
+	if !reduceEcho {
+		return "[0:a][1:a]amix=inputs=2:duration=longest:normalize=1"
+	}
+	return "[1:a]asplit=2[sys1][sys2];" +
+		"[sys1][0:a]anlms=order=8192:mu=0.5:out_mode=o[clean];" +
+		"[clean][sys2]amix=inputs=2:duration=longest:normalize=1"
+}
+
+// mixTracks mixes the two archived tracks for in-app playback. When
+// reduceEcho is set, the microphone is cleaned with the system track as the
+// reference first, so the leaked system voice is not heard twice.
+func mixTracks(mic, system, out string, reduceEcho bool) error {
 	return runFFmpeg("-i", mic, "-i", system,
-		"-filter_complex", "[0:a][1:a]amix=inputs=2:duration=longest:normalize=1",
+		"-filter_complex", mixFilter(reduceEcho),
 		"-c:a", "libopus", "-b:a", "64k", "-ar", "48000", "-ac", "2", out)
 }
 

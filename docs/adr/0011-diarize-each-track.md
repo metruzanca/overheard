@@ -37,9 +37,9 @@ runs offline on the same 16 kHz mono WAV already built for recognition.
 - Store display names in `transcript.json` under `speakers` and allow renaming
   from the session view over a daemon RPC. Names carry into a re-transcription
   by speaker ID.
-- Mark transcripts with `diarized` when a diarization run succeeded, and offer
-  Add speaker labels in a session whose transcript predates the switch. The
-  action re-transcribes with the current model and the enabled pack.
+- Mark transcripts with `diarized` when a diarization run succeeded. A session
+  whose transcript predates the switch gains labels through the normal
+  Re-transcribe action, which uses the enabled pack.
 - Bump the transcript schema to 2 and require the diarization binary only when
   the feature is enabled.
 

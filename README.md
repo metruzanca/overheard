@@ -29,11 +29,13 @@ Quitting from the tray while recording saves the audio for later transcription. 
 
 The Settings page pins a microphone and a system output. Automatic follows the desktop defaults; a chosen device takes effect from the next part, even mid-recording. Monitor sources are hidden from the microphone list because they are system audio.
 
+Reduce microphone echo is on by default. It subtracts the system track from the microphone with an adaptive filter before building the playback mix and before recognition, so a loud headset or speakers do not produce a doubled voice. It cannot undo clipping from a very high input gain. Turn it off if you use headphones and want the raw microphone untouched.
+
 Transcription models live on the same page. Each card shows a description, an accuracy and speed guide, its languages, and the size on disk or to download. Parakeet is English only; Whisper Base and Whisper Small cover about 99 languages with automatic detection; SenseVoice covers Chinese, English, Japanese, Korean and Cantonese. Downloading a model does not switch to it; select a downloaded card to make it active. Multilingual models also expose a language picker, with automatic detection as the default.
 
-Speaker identification is a switch on the same page. It is off by default; turning it on downloads a 45 MB model pack in the background. Recording and transcription keep working while it downloads, and a failed download leaves the transcript in place with a note. Sessions transcribed before the switch was on keep their old labels until you open one and choose Add speaker labels, which runs the current model and speaker identification again.
+Speaker identification is a switch on the same page. It is off by default; turning it on downloads a 45 MB model pack in the background. Recording and transcription keep working while it downloads, and a failed download leaves the transcript in place with a note. Sessions transcribed before the switch was on keep their old labels until you re-transcribe them.
 
-In the Sessions page, select a session to read it and play it back. The pane shows which model produced the transcript. Re-transcribe opens a model picker and runs the recording through another installed model; the new transcript replaces the current one, so you can compare models on real audio. When the active model differs from the one that produced the transcript, a `Re-transcribe with <model>` button next to the model line runs the session through the active model directly. The same pane can open its folder or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted. When a transcript has speaker labels, click a name above the text to rename it for that session.
+In the Sessions page, select a session to read it and play it back. The pane shows which model produced the transcript. Re-transcribe opens a model picker, defaults to the active model, and runs the recording through the chosen model; the new transcript replaces the current one, so you can compare models on real audio. The same pane can open its folder or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted. When a transcript has speaker labels, click a name above the text to rename it for that session.
 
 ## Layout
 
@@ -85,7 +87,7 @@ exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 - The tray daemon (`overheardd`) owns recording and the tray icon and links no GTK. The window (`overheard`) is a separate process that talks to it over D-Bus, so closing the window returns its memory while recording continues.
 - Both defaults are polled once a second through `pactl`. A change rotates a part and keeps the session going.
 - Parts are raw 48 kHz stereo PCM until Stop, then assembled with silence gaps into one timeline per track.
-- ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition.
+- ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition. With echo reduction on, it also runs an adaptive filter on the microphone using the system track as the reference, both for the mix and for recognition.
 - sherpa-onnx decodes each track, tokens are grouped into segments at pauses and sentence boundaries, and both tracks are merged by timestamp.
 - With speaker identification on, sherpa-onnx diarizes each track before decoding. Segments break where the speaker changes, and labels default to Me or Them when a track has one voice.
 
@@ -93,7 +95,8 @@ exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 
 - The default model is English only. Choose a Whisper or SenseVoice model in Settings for other languages.
 - Speaker identification clusters each track on its own. The same person on the microphone and in the system audio gets two labels, and overlapping voices are split as best the model can.
-- Use headphones. With speakers, the mic records the system audio too and words appear twice.
+- Echo reduction removes linear bleed, not clipping. If the microphone gain clips, lower it at the source; the recording cannot recover the lost peaks.
+- Use headphones where possible. Echo reduction makes speaker use less painful, but it is not a substitute for a clean microphone.
 - Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time. Speaker identification adds roughly a tenth to a third of the audio duration per track.
 - The intermediate WAV has a 4 GB limit, roughly six hours per session.
 - Requires the PulseAudio compatibility service (`pipewire-pulse`).

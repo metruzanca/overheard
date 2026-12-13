@@ -249,12 +249,6 @@ type sessionSummary struct {
 	Diarized   bool      `json:"diarized"`
 }
 
-// needsModelRetranscribe reports whether a finished transcript was produced by
-// a model other than the active one.
-func needsModelRetranscribe(s sessionSummary, activeModel string) bool {
-	return activeModel != "" && s.Status == statusDone && s.HasText && s.HasAudio && s.Model != activeModel
-}
-
 func loadSessions(root string) ([]sessionSummary, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {

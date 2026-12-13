@@ -48,8 +48,6 @@ type ui struct {
 	reveal     *gtk.Button
 	retry      *gtk.Button
 	delete     *gtk.Button
-	modelBtn   *gtk.Button
-	speakerBtn *gtk.Button
 	speakerBox *gtk.Box
 
 	micRow      *adw.ComboRow
@@ -65,6 +63,9 @@ type ui struct {
 	diarizeOn    bool
 	syncingDiar  bool
 	diarizeBusy  bool
+	echoRow      *adw.SwitchRow
+	echoOn       bool
+	syncingEcho  bool
 	speakerChips []*gtk.Button
 	speakerKeep  []any
 
@@ -91,7 +92,6 @@ type ui struct {
 	renderedSt     string
 	recording      bool
 	busy           bool
-	activeModel    string
 	diarizeEnabled bool
 	trayAvailable  bool
 	lastError      string
@@ -369,20 +369,7 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.modelLabel.AddCssClass("caption")
 	u.modelLabel.AddCssClass("dim-label")
 	u.modelLabel.SetXalign(0)
-
-	// When the active model differs from the one that produced a transcript,
-	// offer a direct re-run with the active model.
-	modelLine := gtk.NewBox(gtk.OrientationHorizontalValue, 8)
-	modelLine.Append(&u.modelLabel.Widget)
-	u.modelBtn = gtk.NewButtonWithLabel("")
-	u.modelBtn.AddCssClass("pill")
-	u.modelBtn.SetVisible(false)
-	var onModelRerun func(gtk.Button)
-	onModelRerun = func(gtk.Button) { u.retranscribeWithActiveModel() }
-	u.keep = append(u.keep, &onModelRerun)
-	u.modelBtn.ConnectClicked(&onModelRerun)
-	modelLine.Append(&u.modelBtn.Widget)
-	detail.Append(&modelLine.Widget)
+	detail.Append(&u.modelLabel.Widget)
 
 	// Detected speakers are shown as chips so a name can be edited without
 	// leaving the transcript.
@@ -435,15 +422,6 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.retry.ConnectClicked(&onRetry)
 	actions.Append(&u.retry.Widget)
 
-	u.speakerBtn = gtk.NewButtonWithLabel("Add speaker labels")
-	u.speakerBtn.SetVisible(false)
-	u.speakerBtn.SetTooltipText("Re-transcribe this session with speaker identification")
-	var onSpeakerLabels func(gtk.Button)
-	onSpeakerLabels = func(gtk.Button) { u.promptRetranscribe() }
-	u.keep = append(u.keep, &onSpeakerLabels)
-	u.speakerBtn.ConnectClicked(&onSpeakerLabels)
-	actions.Append(&u.speakerBtn.Widget)
-
 	u.delete = gtk.NewButtonWithLabel("Delete")
 	u.delete.AddCssClass("destructive-action")
 	u.delete.SetVisible(false)
@@ -486,6 +464,15 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	u.systemRow.ConnectNotify(&onSystem)
 	u.keep = append(u.keep, &onSystem)
 	group.Add(&u.systemRow.Widget)
+
+	u.echoRow = adw.NewSwitchRow()
+	u.echoRow.SetTitle("Reduce microphone echo")
+	u.echoRow.SetSubtitle("Subtract system audio picked up by the microphone before mixing and recognition.")
+	var onEcho func(gobject.Object, uintptr)
+	onEcho = func(gobject.Object, uintptr) { u.echoChanged() }
+	u.echoRow.ConnectNotify(&onEcho)
+	u.keep = append(u.keep, &onEcho)
+	group.Add(&u.echoRow.Widget)
 
 	page.Add(group)
 
@@ -791,6 +778,29 @@ func (u *ui) downloadModel(id string) {
 	}()
 }
 
+func (u *ui) echoChanged() {
+	if u.syncingEcho || u.echoRow == nil {
+		return
+	}
+	enabled := u.echoRow.GetActive()
+	if enabled == u.echoOn {
+		return
+	}
+	u.echoOn = enabled
+	go func() {
+		err := u.client.SetEchoReduction(enabled)
+		u.idle(func() {
+			if err != nil {
+				u.showError(err.Error())
+				u.syncingEcho = true
+				u.echoOn = !enabled
+				u.echoRow.SetActive(!enabled)
+				u.syncingEcho = false
+			}
+		})
+	}()
+}
+
 func (u *ui) diarizationChanged() {
 	if u.syncingDiar || u.diarizeRow == nil {
 		return
@@ -814,56 +824,8 @@ func (u *ui) diarizationChanged() {
 				return
 			}
 			u.diarizeEnabled = enabled
-			if u.selected != nil {
-				u.updateSpeakerAction(*u.selected)
-			}
-			if enabled {
-				if missing := u.sessionsMissingSpeakers(); missing > 0 {
-					u.offerSpeakerRetranscribe(missing)
-				}
-			}
 		})
 	}()
-}
-
-// sessionsMissingSpeakers counts finished sessions that were transcribed
-// before speaker identification was enabled.
-func (u *ui) sessionsMissingSpeakers() int {
-	summaries, err := loadSessions(u.sessionsDir)
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, s := range summaries {
-		if s.Status == statusDone && s.HasText && s.HasAudio && !s.Diarized {
-			n++
-		}
-	}
-	return n
-}
-
-func (u *ui) offerSpeakerRetranscribe(count int) {
-	dialog := adw.NewMessageDialog(&u.win.Window,
-		"Add speaker labels to earlier sessions?",
-		fmt.Sprintf("%d session(s) were transcribed before speaker identification was on. Open a session and choose Add speaker labels to update it.", count))
-	dialog.AddResponse("later", "Not now")
-	dialog.AddResponse("open", "Open Sessions")
-	dialog.SetResponseAppearance("open", adw.ResponseSuggestedValue)
-	dialog.SetDefaultResponse("open")
-	dialog.SetCloseResponse("later")
-	dialog.SetModal(true)
-	dialog.SetTransientFor(&u.win.Window)
-
-	var onResponse func(adw.MessageDialog, string)
-	onResponse = func(_ adw.MessageDialog, id string) {
-		dialog.Close()
-		if id == "open" {
-			u.stack.SetVisibleChildName("sessions")
-		}
-	}
-	u.keep = append(u.keep, &onResponse, dialog)
-	dialog.ConnectResponse(&onResponse)
-	dialog.Present()
 }
 
 // syncDiarizationRow mirrors daemon state, including a background download,
@@ -980,6 +942,11 @@ func (u *ui) refreshSettingsPage() {
 	u.micSel = u.fillDeviceCombo(u.micRow, u.micDevices, st.MicSource, dl.DefaultSource)
 	u.systemSel = u.fillDeviceCombo(u.systemRow, u.sinkDevices, st.SystemSink, dl.DefaultSink)
 	u.syncingDev = false
+
+	u.syncingEcho = true
+	u.echoOn = !st.DisableEchoReduction
+	u.echoRow.SetActive(u.echoOn)
+	u.syncingEcho = false
 
 	u.syncingDiar = true
 	u.diarizeOn = st.Diarize
@@ -1119,17 +1086,8 @@ func (u *ui) applyStatus(st Status) {
 	}
 	if u.diarizeEnabled != st.Diarize {
 		u.diarizeEnabled = st.Diarize
-		if u.selected != nil {
-			u.updateSpeakerAction(*u.selected)
-		}
 	}
 	if st.Model != "" {
-		if st.Model != u.activeModel {
-			u.activeModel = st.Model
-			if u.selected != nil {
-				u.updateModelAction(*u.selected)
-			}
-		}
 		name := st.Model
 		if m, ok := modelByID(st.Model); ok {
 			name = m.Name
@@ -1155,7 +1113,6 @@ func (u *ui) applyStatus(st Status) {
 		u.recording = false
 		u.busy = true
 		u.toggleButton.SetSensitive(false)
-		u.retry.SetSensitive(false)
 		u.status.SetLabel("Working")
 		u.setProgressVisible(true)
 		u.setProgress(st.Progress, st.Message)
@@ -1422,6 +1379,7 @@ func (u *ui) showDetail(s sessionSummary) {
 	u.modelLabel.SetLabel(sessionModelLabel(s.Model))
 	u.reveal.SetVisible(true)
 	u.retry.SetVisible(s.HasAudio)
+	u.retry.SetSensitive(true)
 	if s.Status == statusDone && s.HasText {
 		u.retry.SetLabel("Re-transcribe")
 		u.retry.SetTooltipText("Run transcription again with another model")
@@ -1430,8 +1388,6 @@ func (u *ui) showDetail(s sessionSummary) {
 		u.retry.SetTooltipText("Transcribe this session")
 	}
 	u.delete.SetVisible(true)
-	u.updateModelAction(s)
-	u.updateSpeakerAction(s)
 	if ok, why, err := u.client.CanDelete(s.Dir); err != nil {
 		u.delete.SetSensitive(true)
 		u.delete.SetTooltipText("Delete this session")
@@ -1475,50 +1431,6 @@ func (u *ui) showDetail(s sessionSummary) {
 		u.renderSpeakerChips(s.Dir, nil)
 		u.buffer.SetText("No transcript yet.", -1)
 	}
-}
-
-// updateSpeakerAction offers a re-transcription when a session predates the
-// speaker identification setting.
-func (u *ui) updateSpeakerAction(s sessionSummary) {
-	if u.speakerBtn == nil {
-		return
-	}
-	u.speakerBtn.SetVisible(u.diarizeEnabled && s.Status == statusDone && s.HasText && s.HasAudio && !s.Diarized)
-}
-
-// updateModelAction shows the direct re-run button next to the model line.
-func (u *ui) updateModelAction(s sessionSummary) {
-	if u.modelBtn == nil {
-		return
-	}
-	show := needsModelRetranscribe(s, u.activeModel)
-	u.modelBtn.SetVisible(show)
-	if !show {
-		return
-	}
-	name := u.activeModel
-	if m, ok := modelByID(u.activeModel); ok {
-		name = m.Name
-	}
-	u.modelBtn.SetLabel("Re-transcribe with " + name)
-	u.modelBtn.SetTooltipText("Run this session through the model selected in Settings")
-}
-
-func (u *ui) retranscribeWithActiveModel() {
-	if u.selected == nil {
-		return
-	}
-	dir := u.selected.Dir
-	go func() {
-		cfg, err := u.client.Settings()
-		if err != nil {
-			u.idle(func() { u.showError(err.Error()) })
-			return
-		}
-		if err := u.client.Retranscribe(dir, cfg.ModelID, cfg.Language); err != nil {
-			u.idle(func() { u.showError(err.Error()) })
-		}
-	}()
 }
 
 // renderSpeakerChips rebuilds the rename buttons for one transcript.
