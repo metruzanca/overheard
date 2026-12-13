@@ -109,6 +109,7 @@ func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progr
 	byOrigin := make(map[string][]segment)
 	var speakers []speakerInfo
 	var warnings []string
+	diarized := false
 	if setup.DiarizeWarning != "" {
 		warnings = append(warnings, setup.DiarizeWarning)
 	}
@@ -133,6 +134,7 @@ func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progr
 				}
 				warnings = append(warnings, fmt.Sprintf("Speaker identification on the %s track failed: %v", origin, err))
 			} else {
+				diarized = true
 				var originSpeakers []speakerInfo
 				labeler, originSpeakers = newSpeakerLabeler(origin, turns, names)
 				speakers = append(speakers, originSpeakers...)
@@ -164,6 +166,7 @@ func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progr
 		Model:      m.Spec.ID,
 		Speakers:   speakers,
 		Warnings:   warnings,
+		Diarized:   diarized,
 		Segments:   mergeSegments(byOrigin),
 	}
 	for _, origin := range origins {

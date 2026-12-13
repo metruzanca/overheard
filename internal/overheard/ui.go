@@ -48,6 +48,7 @@ type ui struct {
 	reveal     *gtk.Button
 	retry      *gtk.Button
 	delete     *gtk.Button
+	speakerBtn *gtk.Button
 	speakerBox *gtk.Box
 
 	micRow      *adw.ComboRow
@@ -81,22 +82,23 @@ type ui struct {
 	lastModelDownload bool
 	syncingModel      bool
 
-	keep          []any
-	selected      *sessionSummary
-	mediaDir      string
-	page          string
-	renderedID    string
-	renderedSt    string
-	recording     bool
-	busy          bool
-	trayAvailable bool
-	lastError     string
-	statusErr     bool
-	ticks         int
-	restoring     bool
-	hasError      bool
-	timer         uint32
-	dead          atomic.Bool
+	keep           []any
+	selected       *sessionSummary
+	mediaDir       string
+	page           string
+	renderedID     string
+	renderedSt     string
+	recording      bool
+	busy           bool
+	diarizeEnabled bool
+	trayAvailable  bool
+	lastError      string
+	statusErr      bool
+	ticks          int
+	restoring      bool
+	hasError       bool
+	timer          uint32
+	dead           atomic.Bool
 }
 
 func buildUI(client *rpcClient, sessionsDir string, gapp *adw.Application) *ui {
@@ -418,6 +420,15 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.retry.ConnectClicked(&onRetry)
 	actions.Append(&u.retry.Widget)
 
+	u.speakerBtn = gtk.NewButtonWithLabel("Add speaker labels")
+	u.speakerBtn.SetVisible(false)
+	u.speakerBtn.SetTooltipText("Re-transcribe this session with speaker identification")
+	var onSpeakerLabels func(gtk.Button)
+	onSpeakerLabels = func(gtk.Button) { u.promptRetranscribe() }
+	u.keep = append(u.keep, &onSpeakerLabels)
+	u.speakerBtn.ConnectClicked(&onSpeakerLabels)
+	actions.Append(&u.speakerBtn.Widget)
+
 	u.delete = gtk.NewButtonWithLabel("Delete")
 	u.delete.AddCssClass("destructive-action")
 	u.delete.SetVisible(false)
@@ -465,7 +476,7 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 
 	u.speakerGroup = adw.NewPreferencesGroup()
 	u.speakerGroup.SetTitle("Speaker identification")
-	u.speakerGroup.SetDescription("Labels who spoke on the microphone and system tracks. The model pack is about 45 MB and downloads when you turn this on.")
+	u.speakerGroup.SetDescription("Labels who spoke on the microphone and system tracks. The model pack is about 45 MB and downloads when you turn this on. Earlier transcripts gain labels when you re-transcribe them from Sessions.")
 	u.diarizeRow = adw.NewSwitchRow()
 	u.diarizeRow.SetTitle("Identify speakers")
 	u.diarizeRow.SetSubtitle("Separates multiple voices on each track.")
@@ -785,9 +796,59 @@ func (u *ui) diarizationChanged() {
 				u.diarizeOn = !enabled
 				u.diarizeRow.SetActive(!enabled)
 				u.syncingDiar = false
+				return
+			}
+			u.diarizeEnabled = enabled
+			if u.selected != nil {
+				u.updateSpeakerAction(*u.selected)
+			}
+			if enabled {
+				if missing := u.sessionsMissingSpeakers(); missing > 0 {
+					u.offerSpeakerRetranscribe(missing)
+				}
 			}
 		})
 	}()
+}
+
+// sessionsMissingSpeakers counts finished sessions that were transcribed
+// before speaker identification was enabled.
+func (u *ui) sessionsMissingSpeakers() int {
+	summaries, err := loadSessions(u.sessionsDir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, s := range summaries {
+		if s.Status == statusDone && s.HasText && s.HasAudio && !s.Diarized {
+			n++
+		}
+	}
+	return n
+}
+
+func (u *ui) offerSpeakerRetranscribe(count int) {
+	dialog := adw.NewMessageDialog(&u.win.Window,
+		"Add speaker labels to earlier sessions?",
+		fmt.Sprintf("%d session(s) were transcribed before speaker identification was on. Open a session and choose Add speaker labels to update it.", count))
+	dialog.AddResponse("later", "Not now")
+	dialog.AddResponse("open", "Open Sessions")
+	dialog.SetResponseAppearance("open", adw.ResponseSuggestedValue)
+	dialog.SetDefaultResponse("open")
+	dialog.SetCloseResponse("later")
+	dialog.SetModal(true)
+	dialog.SetTransientFor(&u.win.Window)
+
+	var onResponse func(adw.MessageDialog, string)
+	onResponse = func(_ adw.MessageDialog, id string) {
+		dialog.Close()
+		if id == "open" {
+			u.stack.SetVisibleChildName("sessions")
+		}
+	}
+	u.keep = append(u.keep, &onResponse, dialog)
+	dialog.ConnectResponse(&onResponse)
+	dialog.Present()
 }
 
 // syncDiarizationRow mirrors daemon state, including a background download,
@@ -1040,6 +1101,12 @@ func (u *ui) applyStatus(st Status) {
 	if st.Tray != u.trayAvailable {
 		u.trayAvailable = st.Tray
 		u.trayHint.SetVisible(!st.Tray)
+	}
+	if u.diarizeEnabled != st.Diarize {
+		u.diarizeEnabled = st.Diarize
+		if u.selected != nil {
+			u.updateSpeakerAction(*u.selected)
+		}
 	}
 	if st.Model != "" {
 		name := st.Model
@@ -1342,6 +1409,7 @@ func (u *ui) showDetail(s sessionSummary) {
 		u.retry.SetTooltipText("Transcribe this session")
 	}
 	u.delete.SetVisible(true)
+	u.updateSpeakerAction(s)
 	if ok, why, err := u.client.CanDelete(s.Dir); err != nil {
 		u.delete.SetSensitive(true)
 		u.delete.SetTooltipText("Delete this session")
@@ -1385,6 +1453,15 @@ func (u *ui) showDetail(s sessionSummary) {
 		u.renderSpeakerChips(s.Dir, nil)
 		u.buffer.SetText("No transcript yet.", -1)
 	}
+}
+
+// updateSpeakerAction offers a re-transcription when a session predates the
+// speaker identification setting.
+func (u *ui) updateSpeakerAction(s sessionSummary) {
+	if u.speakerBtn == nil {
+		return
+	}
+	u.speakerBtn.SetVisible(u.diarizeEnabled && s.Status == statusDone && s.HasText && s.HasAudio && !s.Diarized)
 }
 
 // renderSpeakerChips rebuilds the rename buttons for one transcript.
@@ -1496,6 +1573,9 @@ func (u *ui) promptRetranscribe() {
 	if s.Status != statusDone || !s.HasText {
 		title = "Transcribe session"
 		desc = "Choose a model for this session."
+	}
+	if u.diarizeEnabled {
+		desc += " Speaker identification will label who spoke."
 	}
 	dialog := adw.NewMessageDialog(&u.win.Window, title, desc)
 	dialog.AddResponse("cancel", "Cancel")

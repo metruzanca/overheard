@@ -36,6 +36,7 @@ type transcriptFile struct {
 	Model      string        `json:"model"`
 	Speakers   []speakerInfo `json:"speakers,omitempty"`
 	Warnings   []string      `json:"warnings,omitempty"`
+	Diarized   bool          `json:"diarized,omitempty"`
 	Tracks     []trackInfo   `json:"tracks"`
 	Segments   []segment     `json:"segments"`
 }

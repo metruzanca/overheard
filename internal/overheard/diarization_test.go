@@ -204,6 +204,29 @@ func TestRenameSessionSpeakerRejectsOutsideRoot(t *testing.T) {
 	}
 }
 
+func TestLoadSessionsReportsDiarized(t *testing.T) {
+	root := t.TempDir()
+	s, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.setStatus(statusDone, "")
+	if err := writeTranscript(s.Dir, transcriptFile{
+		Schema:   transcriptSchema,
+		Diarized: true,
+		Segments: []segment{{Speaker: "Them 1", StartMs: 0, EndMs: 1000, Text: "hello"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sums, err := loadSessions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sums) != 1 || !sums[0].Diarized {
+		t.Fatalf("expected a diarized summary, got %+v", sums)
+	}
+}
+
 func TestCompleteSpeakersAddsOriginDefaults(t *testing.T) {
 	byOrigin := map[string][]segment{
 		originMic:    {{Text: "one"}},

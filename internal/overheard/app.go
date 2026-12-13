@@ -30,6 +30,7 @@ type Status struct {
 	System    DeviceStatus `json:"system"`
 	Model     string       `json:"model"`
 	Tray      bool         `json:"tray"`
+	Diarize   bool         `json:"diarize"`
 }
 
 // App owns everything that outlives a single window: the model, the current
@@ -181,6 +182,7 @@ func (a *App) Status() Status {
 		System:   a.system,
 		Model:    model,
 		Tray:     a.trayUp.Load(),
+		Diarize:  a.cfg.Diarize,
 	}
 	if a.rec != nil {
 		st.Recording = true

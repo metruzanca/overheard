@@ -246,6 +246,7 @@ type sessionSummary struct {
 	Model      string    `json:"model,omitempty"`
 	HasAudio   bool      `json:"has_audio"`
 	HasText    bool      `json:"has_text"`
+	Diarized   bool      `json:"diarized"`
 }
 
 func loadSessions(root string) ([]sessionSummary, error) {
@@ -286,6 +287,7 @@ func loadSessions(root string) ([]sessionSummary, error) {
 				if sum.Model == "" {
 					sum.Model = t.Model
 				}
+				sum.Diarized = t.Diarized
 				for _, seg := range t.Segments {
 					if seg.Text != "" {
 						sum.Snippet = seg.Text
