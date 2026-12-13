@@ -51,7 +51,7 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
-    <release version="0.7.0" date="2026-12-12">
+    <release version="0.7.0" date="2026-12-13">
       <description>
         <p>Create meeting summaries with an OpenAI-compatible endpoint and your own key.</p>
         <p>Open on Startup and About moved to Settings; the window menu is gone.</p>
