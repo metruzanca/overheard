@@ -22,6 +22,18 @@ go build ./...
 go build -tags daemon ./...
 '''
 
+[tasks.dev]
+description = "Build and run the window with a local tray daemon"
+run = '''
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+bin="$PWD/.dev/bin"
+mkdir -p "$bin"
+go build -tags daemon -o "$bin/overheardd" .
+go build -o "$bin/overheard" .
+exec "$bin/overheard" "$@"
+'''
+
 [tasks.build-flatpak]
 alias = "install"
 description = "Build and install the local Flatpak. Set BRANCH=dev to install another branch"

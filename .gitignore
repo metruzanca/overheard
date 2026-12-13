@@ -4,3 +4,4 @@
 *.flatpak
 .flatpak-builder/
 .direnv/
+.dev/
