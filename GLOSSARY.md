@@ -50,6 +50,18 @@ The vocabulary of Overheard. One recording product, one language.
 
 **Not**: A verbatim record of everything audible. It contains only what the model recognized.
 
+## Template
+
+**What it is**: The system prompt that shapes a summary. Built-in templates cover a general meeting, a standup and a job interview; the chosen template's id is frozen into the session and can change while recording.
+
+**Not**: A transcript format or a recognition model. A template does not affect transcription.
+
+## Summary
+
+**What it is**: The Markdown answer from an OpenAI-compatible endpoint, given a template and the transcript text. Stored as `summary.json` (with template, model and error state) and `summary.md`.
+
+**Not**: Part of the transcript, and not local. A summary exists only when someone chose a template or asked for one, and it is the one thing the app sends off the machine.
+
 ## Model
 
 **What it is**: The local speech recognition package. Currently Parakeet Unified EN 0.6B, English only, run through sherpa-onnx. Speaker identification uses a separate segmentation and embedding pack.

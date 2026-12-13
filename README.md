@@ -2,7 +2,7 @@
 
 A local meeting recorder for GNOME and KDE Plasma. The window is plain GTK4/libadwaita, so it runs on most other Linux desktops too. It captures the default microphone and the monitor of the default audio output as two separate tracks, archives them as Opus, and transcribes them locally with NVIDIA Parakeet Unified EN 0.6B through sherpa-onnx. Speaker identification can label who spoke on each track.
 
-Nothing leaves the machine.
+Nothing leaves the machine unless you turn on summaries, which send the transcript text to the OpenAI-compatible endpoint you configure. Audio is never sent anywhere.
 
 ## Install
 
@@ -35,7 +35,11 @@ Transcription models live on the same page. Each card shows a description, an ac
 
 Speaker identification is a switch on the same page. It is off by default; turning it on downloads a 45 MB model pack in the background. Recording and transcription keep working while it downloads, and a failed download leaves the transcript in place with a note. Sessions transcribed before the switch was on keep their old labels until you re-transcribe them.
 
-In the Sessions page, select a session to read it and play it back. The pane shows which model produced the transcript. Re-transcribe opens a model picker, defaults to the active model, and runs the recording through the chosen model; the new transcript replaces the current one, so you can compare models on real audio. The same pane can open its folder or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted. When a transcript has speaker labels, click a name above the text to rename it for that session.
+Meeting summaries are optional and off until you add an endpoint. Enter any OpenAI-compatible base URL, a chat model and an API key in Settings; a local server such as Ollama or llama.cpp works without a key. The transcript text is sent to that endpoint when you ask for a summary; audio never is. The key is stored as `secrets.json` in Overheard's config folder with owner-only permissions (inside the Flatpak sandbox that folder lives under `~/.var/app/io.github.metruzanca.Overheard`) and is never shown again in the window.
+
+A summary is driven by a template, which is just the prompt. Three ship built in: General meeting (overview, key points, decisions, action items at the end), Standup (each person's done, next and blockers) and Job interview (candidate overview, evidence, concerns, next steps). Pick one in the Summary menu on the Record page before or during a recording and Stop creates the summary automatically; leave it on No summary and the sessions page grows a Summarize button instead. Re-transcribing a session leaves its summary in place and marks it out of date.
+
+In the Sessions page, select a session to read it and play it back. The pane shows which model produced the transcript. Re-transcribe opens a model picker, defaults to the active model, and runs the recording through the chosen model; the new transcript replaces the current one, so you can compare models on real audio. The same pane can open its folder or delete the session after a confirmation. A session that is still recording or being transcribed cannot be deleted. When a transcript has speaker labels, click a name above the text to rename it for that session. Transcript and Summary switch between the two texts; Summarize opens the template picker and New summary replaces an existing one.
 
 ## Layout
 
@@ -52,6 +56,8 @@ $XDG_MUSIC_DIR/overheard/sessions/20261209-104256/
   mix.opus          derived mix for in-app playback
   transcript.json   segments with origin, speaker, start, end, text
   transcript.md     dialogue only, labeled by speaker
+  summary.json      template, model, transcript hash, text or error
+  summary.md        the summary text, when one was made
 ```
 
 The music folder defaults to `~/Music` and follows the XDG user directory when
@@ -67,6 +73,8 @@ overheard path <session>         # session directory
 overheard models                 # available speech models and install state
 overheard record --duration 30s  # record without opening the window
 overheard transcribe <session>   # run transcription again
+overheard summarize <session>    # create a summary
+overheard templates              # summary templates
 overheard version
 
 overheard list --json            # machine-readable output
@@ -76,10 +84,18 @@ overheard record --model sensevoice-small --language zh --duration 30s
 overheard transcribe <session> --model whisper-base --language en
 overheard record --diarize --duration 30s
 overheard transcribe <session> --no-diarize
+overheard record --template standup --duration 5m
+overheard summarize <session> --template interview
 ```
 
 Use the session ID or a session directory path. From the Flatpak, run the
 exported name `io.github.metruzanca.Overheard`, or link it as shown above.
+
+`summarize` uses the endpoint and key saved in Settings. Override them for one
+run with `--summary-base-url` and `--summary-model`, or set
+`OVERHEARD_SUMMARY_BASE_URL`, `OVERHEARD_SUMMARY_MODEL` and
+`OVERHEARD_SUMMARY_API_KEY`. `record --template` applies a template to that
+recording only; `record --no-summary` skips the saved one.
 
 ## How it works
 
@@ -90,6 +106,7 @@ exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 - ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition. With echo reduction on, it also runs an adaptive filter on the microphone using the system track as the reference, both for the mix and for recognition.
 - sherpa-onnx decodes each track, tokens are grouped into segments at pauses and sentence boundaries, and both tracks are merged by timestamp.
 - With speaker identification on, sherpa-onnx diarizes each track before decoding. Segments break where the speaker changes, and labels default to Me or Them when a track has one voice.
+- A summary is one `POST <base>/chat/completions` request with the template as the system message and the transcript as the user message. The daemon makes the request and writes `summary.json` and `summary.md` beside the transcript.
 
 ## Known limits
 
@@ -98,6 +115,8 @@ exported name `io.github.metruzanca.Overheard`, or link it as shown above.
 - Echo reduction removes linear bleed, not clipping. If the microphone gain clips, lower it at the source; the recording cannot recover the lost peaks.
 - Use headphones where possible. Echo reduction makes speaker use less painful, but it is not a substitute for a clean microphone.
 - Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time. Speaker identification adds roughly a tenth to a third of the audio duration per track.
+- Summaries depend on the transcript and the model you choose. Treat them as a draft; the transcript stays the source of truth. Transcripts longer than 150,000 characters are truncated, and the summary says where.
+- A summary keeps the endpoint and model that made it, so changing the model later does not rewrite old summaries. Re-transcribe and summarize again for a fresh one.
 - The intermediate WAV has a 4 GB limit, roughly six hours per session.
 - Requires the PulseAudio compatibility service (`pipewire-pulse`).
 - The tray icon needs a StatusNotifierItem host. KDE Plasma, Cinnamon, LXQt and Budgie provide one, GNOME needs the AppIndicator extension, and XFCE or MATE need a panel plugin. Without a host the app still records from the window, but closing the window quits the recorder, and the Record page says so. Plasma recolors the symbolic idle icon to match its panel; GNOME gets the white icon because its top bar stays dark.

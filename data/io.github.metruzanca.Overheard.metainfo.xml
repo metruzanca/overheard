@@ -11,8 +11,10 @@
       transcribes both locally with NVIDIA Parakeet through sherpa-onnx.
     </p>
     <p>
-      Nothing leaves the machine. Recordings live in the music folder and the
-      speech model is downloaded once, on first use.
+      Transcription and speaker identification stay on the machine. Recordings
+      live in the music folder and the speech model is downloaded once, on
+      first use. Optional summaries send only the transcript text to an
+      OpenAI-compatible endpoint that you configure; audio is never sent.
     </p>
   </description>
 
@@ -49,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.7.0" date="2026-12-12">
+      <description>
+        <p>Create meeting summaries with an OpenAI-compatible endpoint and your own key.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-09">
       <description>
         <p>Browse sessions and read transcripts from the command line.</p>
