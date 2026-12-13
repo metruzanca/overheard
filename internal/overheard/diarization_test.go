@@ -227,6 +227,31 @@ func TestLoadSessionsReportsDiarized(t *testing.T) {
 	}
 }
 
+func TestNeedsModelRetranscribe(t *testing.T) {
+	base := sessionSummary{Status: statusDone, HasText: true, HasAudio: true, Model: "parakeet-en-0.6b"}
+	cases := []struct {
+		name   string
+		modify func(*sessionSummary)
+		active string
+		want   bool
+	}{
+		{"different model", func(*sessionSummary) {}, "whisper-small", true},
+		{"unknown session model", func(s *sessionSummary) { s.Model = "" }, "whisper-small", true},
+		{"same model", func(*sessionSummary) {}, "parakeet-en-0.6b", false},
+		{"no active model", func(*sessionSummary) {}, "", false},
+		{"not done", func(s *sessionSummary) { s.Status = statusPending }, "whisper-small", false},
+		{"no text", func(s *sessionSummary) { s.HasText = false }, "whisper-small", false},
+		{"no audio", func(s *sessionSummary) { s.HasAudio = false }, "whisper-small", false},
+	}
+	for _, tc := range cases {
+		s := base
+		tc.modify(&s)
+		if got := needsModelRetranscribe(s, tc.active); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestCompleteSpeakersAddsOriginDefaults(t *testing.T) {
 	byOrigin := map[string][]segment{
 		originMic:    {{Text: "one"}},

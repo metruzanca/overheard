@@ -48,6 +48,7 @@ type ui struct {
 	reveal     *gtk.Button
 	retry      *gtk.Button
 	delete     *gtk.Button
+	modelBtn   *gtk.Button
 	speakerBtn *gtk.Button
 	speakerBox *gtk.Box
 
@@ -90,6 +91,7 @@ type ui struct {
 	renderedSt     string
 	recording      bool
 	busy           bool
+	activeModel    string
 	diarizeEnabled bool
 	trayAvailable  bool
 	lastError      string
@@ -367,7 +369,20 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.modelLabel.AddCssClass("caption")
 	u.modelLabel.AddCssClass("dim-label")
 	u.modelLabel.SetXalign(0)
-	detail.Append(&u.modelLabel.Widget)
+
+	// When the active model differs from the one that produced a transcript,
+	// offer a direct re-run with the active model.
+	modelLine := gtk.NewBox(gtk.OrientationHorizontalValue, 8)
+	modelLine.Append(&u.modelLabel.Widget)
+	u.modelBtn = gtk.NewButtonWithLabel("")
+	u.modelBtn.AddCssClass("pill")
+	u.modelBtn.SetVisible(false)
+	var onModelRerun func(gtk.Button)
+	onModelRerun = func(gtk.Button) { u.retranscribeWithActiveModel() }
+	u.keep = append(u.keep, &onModelRerun)
+	u.modelBtn.ConnectClicked(&onModelRerun)
+	modelLine.Append(&u.modelBtn.Widget)
+	detail.Append(&modelLine.Widget)
 
 	// Detected speakers are shown as chips so a name can be edited without
 	// leaving the transcript.
@@ -1109,6 +1124,12 @@ func (u *ui) applyStatus(st Status) {
 		}
 	}
 	if st.Model != "" {
+		if st.Model != u.activeModel {
+			u.activeModel = st.Model
+			if u.selected != nil {
+				u.updateModelAction(*u.selected)
+			}
+		}
 		name := st.Model
 		if m, ok := modelByID(st.Model); ok {
 			name = m.Name
@@ -1409,6 +1430,7 @@ func (u *ui) showDetail(s sessionSummary) {
 		u.retry.SetTooltipText("Transcribe this session")
 	}
 	u.delete.SetVisible(true)
+	u.updateModelAction(s)
 	u.updateSpeakerAction(s)
 	if ok, why, err := u.client.CanDelete(s.Dir); err != nil {
 		u.delete.SetSensitive(true)
@@ -1462,6 +1484,41 @@ func (u *ui) updateSpeakerAction(s sessionSummary) {
 		return
 	}
 	u.speakerBtn.SetVisible(u.diarizeEnabled && s.Status == statusDone && s.HasText && s.HasAudio && !s.Diarized)
+}
+
+// updateModelAction shows the direct re-run button next to the model line.
+func (u *ui) updateModelAction(s sessionSummary) {
+	if u.modelBtn == nil {
+		return
+	}
+	show := needsModelRetranscribe(s, u.activeModel)
+	u.modelBtn.SetVisible(show)
+	if !show {
+		return
+	}
+	name := u.activeModel
+	if m, ok := modelByID(u.activeModel); ok {
+		name = m.Name
+	}
+	u.modelBtn.SetLabel("Re-transcribe with " + name)
+	u.modelBtn.SetTooltipText("Run this session through the model selected in Settings")
+}
+
+func (u *ui) retranscribeWithActiveModel() {
+	if u.selected == nil {
+		return
+	}
+	dir := u.selected.Dir
+	go func() {
+		cfg, err := u.client.Settings()
+		if err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+			return
+		}
+		if err := u.client.Retranscribe(dir, cfg.ModelID, cfg.Language); err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+		}
+	}()
 }
 
 // renderSpeakerChips rebuilds the rename buttons for one transcript.
@@ -1591,11 +1648,21 @@ func (u *ui) promptRetranscribe() {
 	modelRow.SetTitle("Model")
 	labels := make([]string, 0, len(installed))
 	selected := 0
+	activeIdx, sessionIdx := -1, -1
 	for i, m := range installed {
 		labels = append(labels, m.Name)
-		if m.ID == s.Model || (s.Model == "" && m.ID == view.Selected) {
-			selected = i
+		if m.ID == view.Selected {
+			activeIdx = i
 		}
+		if m.ID == s.Model {
+			sessionIdx = i
+		}
+	}
+	switch {
+	case activeIdx >= 0:
+		selected = activeIdx
+	case sessionIdx >= 0:
+		selected = sessionIdx
 	}
 	modelList := gtk.NewStringList(labels)
 	modelRow.SetModel(modelList)
