@@ -602,6 +602,18 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	u.summaryGroup.Add(&u.summarySaveRow.Widget)
 	page.Add(u.summaryGroup)
 
+	templateGroup := adw.NewPreferencesGroup()
+	templateGroup.SetTitle("Summary templates")
+	templateGroup.SetDescription("The prompt behind each summary. Pick one on the Record page before a meeting, or from Summarize in Sessions.")
+	for _, tpl := range builtinSummaryTemplates {
+		row := adw.NewActionRow()
+		row.SetTitle(tpl.Name)
+		row.SetSubtitle(tpl.Description)
+		row.SetSubtitleLines(2)
+		templateGroup.Add(&row.Widget)
+	}
+	page.Add(templateGroup)
+
 	u.downloadedGroup = adw.NewPreferencesGroup()
 	u.downloadedGroup.SetTitle("Downloaded models")
 	u.downloadedGroup.SetDescription("Choose Use to make a model active.")
