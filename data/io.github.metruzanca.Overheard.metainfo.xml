@@ -54,6 +54,7 @@
     <release version="0.7.0" date="2026-12-12">
       <description>
         <p>Create meeting summaries with an OpenAI-compatible endpoint and your own key.</p>
+        <p>Open on Startup and About moved to Settings; the window menu is gone.</p>
       </description>
     </release>
     <release version="0.5.0" date="2026-12-09">

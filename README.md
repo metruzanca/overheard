@@ -23,7 +23,7 @@ ln -sf "$(command -v io.github.metruzanca.Overheard)" ~/.local/bin/overheard
 
 ## Usage
 
-Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Startup in the main menu starts the tray daemon at login. Closing the window exits the UI process; the tray icon keeps the daemon and any recording alive, and reopening it from the tray starts a fresh window. While recording, the tray icon switches from the speech bubble to the same bubble in red. The menu item becomes Stop Recording and the elapsed time is shown in the menu.
+Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Startup in Settings starts the tray daemon at login. Closing the window exits the UI process; the tray icon keeps the daemon and any recording alive, and reopening it from the tray starts a fresh window. While recording, the tray icon switches from the speech bubble to the same bubble in red. The menu item becomes Stop Recording and the elapsed time is shown in the menu. Use the tray menu or `Ctrl+Q` to quit; Settings has the About dialog at the bottom.
 
 Quitting from the tray while recording saves the audio for later transcription. Closing the window does not touch the recording; the daemon keeps it running.
 
