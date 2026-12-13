@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -50,16 +51,17 @@ type partMeta struct {
 }
 
 type sessionManifest struct {
-	Schema     int               `json:"schema"`
-	ID         string            `json:"id"`
-	StartedAt  time.Time         `json:"started_at"`
-	EndedAt    *time.Time        `json:"ended_at,omitempty"`
-	Status     string            `json:"status"`
-	Error      string            `json:"error,omitempty"`
-	Model      string            `json:"model,omitempty"`
-	DurationMs int64             `json:"duration_ms"`
-	Parts      []partMeta        `json:"parts"`
-	Tracks     map[string]string `json:"tracks,omitempty"`
+	Schema          int               `json:"schema"`
+	ID              string            `json:"id"`
+	StartedAt       time.Time         `json:"started_at"`
+	EndedAt         *time.Time        `json:"ended_at,omitempty"`
+	Status          string            `json:"status"`
+	Error           string            `json:"error,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	SummaryTemplate string            `json:"summary_template,omitempty"`
+	DurationMs      int64             `json:"duration_ms"`
+	Parts           []partMeta        `json:"parts"`
+	Tracks          map[string]string `json:"tracks,omitempty"`
 }
 
 type session struct {
@@ -190,6 +192,21 @@ func (s *session) setModel(id string) {
 	_ = s.saveLocked()
 }
 
+// setSummaryTemplate records the template chosen for this session. It can
+// change mid-recording, and it survives a crash so a retry still summarizes.
+func (s *session) setSummaryTemplate(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Manifest.SummaryTemplate = id
+	_ = s.saveLocked()
+}
+
+func (s *session) summaryTemplate() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Manifest.SummaryTemplate
+}
+
 func (s *session) setParts(parts []*part) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -236,17 +253,20 @@ func (s *session) track(origin string) string {
 
 // sessionSummary is what the browser lists.
 type sessionSummary struct {
-	Dir        string    `json:"dir"`
-	ID         string    `json:"id"`
-	StartedAt  time.Time `json:"started_at"`
-	DurationMs int64     `json:"duration_ms"`
-	Status     string    `json:"status"`
-	Error      string    `json:"error,omitempty"`
-	Snippet    string    `json:"snippet,omitempty"`
-	Model      string    `json:"model,omitempty"`
-	HasAudio   bool      `json:"has_audio"`
-	HasText    bool      `json:"has_text"`
-	Diarized   bool      `json:"diarized"`
+	Dir             string    `json:"dir"`
+	ID              string    `json:"id"`
+	StartedAt       time.Time `json:"started_at"`
+	DurationMs      int64     `json:"duration_ms"`
+	Status          string    `json:"status"`
+	Error           string    `json:"error,omitempty"`
+	Snippet         string    `json:"snippet,omitempty"`
+	Model           string    `json:"model,omitempty"`
+	HasAudio        bool      `json:"has_audio"`
+	HasText         bool      `json:"has_text"`
+	Diarized        bool      `json:"diarized"`
+	SummaryTemplate string    `json:"summary_template,omitempty"`
+	HasSummary      bool      `json:"has_summary"`
+	SummaryError    string    `json:"summary_error,omitempty"`
 }
 
 // sameSummaries reports whether the visible session list is unchanged. The
@@ -262,7 +282,9 @@ func sameSummaries(a, b []sessionSummary) bool {
 			x.DurationMs != y.DurationMs || x.Snippet != y.Snippet ||
 			x.Model != y.Model || x.Error != y.Error ||
 			x.HasAudio != y.HasAudio || x.HasText != y.HasText ||
-			x.Diarized != y.Diarized || !x.StartedAt.Equal(y.StartedAt) {
+			x.Diarized != y.Diarized || !x.StartedAt.Equal(y.StartedAt) ||
+			x.SummaryTemplate != y.SummaryTemplate || x.HasSummary != y.HasSummary ||
+			x.SummaryError != y.SummaryError {
 			return false
 		}
 	}
@@ -318,6 +340,16 @@ func loadSessions(root string) ([]sessionSummary, error) {
 		}
 		if _, err := os.Stat(filepath.Join(dir, "mix.opus")); err == nil {
 			sum.HasAudio = true
+		}
+		if s.Manifest.SummaryTemplate != "" {
+			sum.SummaryTemplate = s.Manifest.SummaryTemplate
+		}
+		if sf, err := readSummary(dir); err == nil {
+			sum.HasSummary = strings.TrimSpace(sf.Text) != ""
+			sum.SummaryError = sf.Error
+			if sum.SummaryTemplate == "" {
+				sum.SummaryTemplate = sf.Template
+			}
 		}
 		out = append(out, sum)
 	}

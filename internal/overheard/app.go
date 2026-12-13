@@ -19,18 +19,20 @@ type DeviceStatus struct {
 // Status is a snapshot of everything the UI and the tray need to render. It
 // crosses the daemon boundary as JSON.
 type Status struct {
-	Recording bool         `json:"recording"`
-	Busy      bool         `json:"busy"`
-	Session   string       `json:"session"`
-	ElapsedMs int64        `json:"elapsedMs"`
-	Progress  float64      `json:"progress"`
-	Message   string       `json:"message"`
-	Error     string       `json:"error"`
-	Mic       DeviceStatus `json:"mic"`
-	System    DeviceStatus `json:"system"`
-	Model     string       `json:"model"`
-	Tray      bool         `json:"tray"`
-	Diarize   bool         `json:"diarize"`
+	Recording       bool         `json:"recording"`
+	Busy            bool         `json:"busy"`
+	Session         string       `json:"session"`
+	ElapsedMs       int64        `json:"elapsedMs"`
+	Progress        float64      `json:"progress"`
+	Message         string       `json:"message"`
+	Error           string       `json:"error"`
+	Mic             DeviceStatus `json:"mic"`
+	System          DeviceStatus `json:"system"`
+	Model           string       `json:"model"`
+	Tray            bool         `json:"tray"`
+	Diarize         bool         `json:"diarize"`
+	SummaryTemplate string       `json:"summaryTemplate"`
+	SummaryReady    bool         `json:"summaryReady"`
 }
 
 // App owns everything that outlives a single window: the model, the current
@@ -154,14 +156,25 @@ func (a *App) ensureDiarizationFor(progress progressFunc) (diarizationSet, error
 	})
 }
 
-// renameSessionSpeaker is the daemon-side rename guard. A live pipeline owns
-// its transcript, so it may not be edited.
-func (a *App) renameSessionSpeaker(dir, id, label string) error {
+// sessionDir validates that dir is a direct child of the sessions root and
+// returns its cleaned path. Every per-session edit uses it so a D-Bus caller
+// cannot reach outside the sessions folder.
+func (a *App) sessionDir(dir string) (string, error) {
 	root := filepath.Clean(a.sessionsDir)
 	dir = filepath.Clean(dir)
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsRune(rel, os.PathSeparator) {
-		return fmt.Errorf("refusing to rename speakers in %s: not a session directory", dir)
+		return "", fmt.Errorf("refusing to touch %s: not a session directory", dir)
+	}
+	return dir, nil
+}
+
+// renameSessionSpeaker is the daemon-side rename guard. A live pipeline owns
+// its transcript, so it may not be edited.
+func (a *App) renameSessionSpeaker(dir, id, label string) error {
+	dir, err := a.sessionDir(dir)
+	if err != nil {
+		return err
 	}
 	a.mu.Lock()
 	busy := a.busy
@@ -185,15 +198,17 @@ func (a *App) Status() Status {
 		model = defaultModelID
 	}
 	st := Status{
-		Busy:     a.busy,
-		Progress: a.progress,
-		Message:  a.message,
-		Error:    a.lastErr,
-		Mic:      a.mic,
-		System:   a.system,
-		Model:    model,
-		Tray:     a.trayUp.Load(),
-		Diarize:  a.cfg.Diarize,
+		Busy:            a.busy,
+		Progress:        a.progress,
+		Message:         a.message,
+		Error:           a.lastErr,
+		Mic:             a.mic,
+		System:          a.system,
+		Model:           model,
+		Tray:            a.trayUp.Load(),
+		Diarize:         a.cfg.Diarize,
+		SummaryTemplate: a.cfg.SummaryTemplate,
+		SummaryReady:    a.cfg.SummaryBaseURL != "" && a.cfg.SummaryModel != "",
 	}
 	if a.rec != nil {
 		st.Recording = true
@@ -258,6 +273,7 @@ func (a *App) start() {
 		return
 	}
 	s.setModel(m.Spec.ID)
+	s.setSummaryTemplate(a.settingsSnapshot().SummaryTemplate)
 	if a.settingsSnapshot().Diarize && !speakerDiarization.ready(a.modelsDir) {
 		a.startDiarizationDownload()
 	}
@@ -336,6 +352,10 @@ func (a *App) stop() {
 			logf("session %s failed: %v", s.Manifest.ID, err)
 			return
 		}
+		// A chosen template makes Stop produce the summary without another
+		// click. A summary failure stays in summary.json; it is not a
+		// recording failure.
+		a.autoSummarize(a.ctx, s, a.reportProgress)
 		logf("session %s finished: %s", s.Manifest.ID, filepath.Join(s.Dir, "transcript.md"))
 	}()
 }
@@ -403,6 +423,12 @@ func (a *App) retryWith(dir string, spec modelSpec, language string) error {
 		}
 		if err := a.recover(s, a.decodeSetupFor(m, nil)); err != nil {
 			a.setError(err)
+			return
+		}
+		// A session that was recorded with a template but failed to finalize
+		// gets its summary on retry, unless one was already made.
+		if _, err := readSummary(s.Dir); err != nil {
+			a.autoSummarize(a.ctx, s, a.reportProgress)
 		}
 	}()
 	return nil
@@ -475,11 +501,9 @@ func (a *App) canDeleteLocked(dir string) (bool, string) {
 // deleteSession removes a finished session's audio and transcript. The path
 // must be a direct child of the sessions root.
 func (a *App) deleteSession(dir string) error {
-	root := filepath.Clean(a.sessionsDir)
-	dir = filepath.Clean(dir)
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsRune(rel, os.PathSeparator) {
-		return fmt.Errorf("refusing to delete %s: not a session directory", dir)
+	dir, err := a.sessionDir(dir)
+	if err != nil {
+		return err
 	}
 
 	a.mu.Lock()

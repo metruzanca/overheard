@@ -16,7 +16,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const version = "0.6.0"
+const version = "0.7.0"
 
 type cliOptions struct {
 	sessionsDir string
@@ -72,6 +72,8 @@ that wrapper to a shorter name for convenience:
 		newPathCommand(opts),
 		newRecordCommand(opts),
 		newTranscribeCommand(opts),
+		newSummarizeCommand(opts),
+		newTemplatesCommand(opts),
 		newModelsCommand(opts),
 		newGUICommand(opts),
 		newVersionCommand(),
@@ -121,13 +123,18 @@ func newShowCommand(opts *cliOptions) *cobra.Command {
 			if t, err := readTranscript(filepath.Join(dir, "transcript.json")); err == nil {
 				transcript = &t
 			}
+			var summary *summaryFile
+			if sf, err := readSummary(dir); err == nil {
+				summary = &sf
+			}
 			if asJSON {
 				return writeJSON(cmd, struct {
 					Session    sessionManifest `json:"session"`
 					Transcript *transcriptFile `json:"transcript,omitempty"`
-				}{Session: s.Manifest, Transcript: transcript})
+					Summary    *summaryFile    `json:"summary,omitempty"`
+				}{Session: s.Manifest, Transcript: transcript, Summary: summary})
 			}
-			return writeSessionDetail(cmd, dir, s.Manifest, transcript)
+			return writeSessionDetail(cmd, dir, s.Manifest, transcript, summary)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print machine-readable JSON")
@@ -151,8 +158,8 @@ func newPathCommand(opts *cliOptions) *cobra.Command {
 }
 
 func newRecordCommand(opts *cliOptions) *cobra.Command {
-	var model, language string
-	var diarize, noDiarize bool
+	var model, language, template string
+	var diarize, noDiarize, noSummary bool
 	cmd := &cobra.Command{
 		Use:   "record",
 		Short: "Record and transcribe without opening the window",
@@ -165,12 +172,22 @@ func newRecordCommand(opts *cliOptions) *cobra.Command {
 			if diarize && noDiarize {
 				return fmt.Errorf("--diarize and --no-diarize cannot be used together")
 			}
+			if noSummary && template != "" {
+				return fmt.Errorf("--template and --no-summary cannot be used together")
+			}
 			app := NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir)
 			if err := app.applyModelFlags(model, language); err != nil {
 				return err
 			}
 			if diarize || noDiarize {
 				app.applyDiarizeFlag(diarize)
+			}
+			if noSummary {
+				app.applySummaryTemplateFlag("")
+			} else if template != "" {
+				if err := app.applySummaryTemplateFlag(template); err != nil {
+					return err
+				}
 			}
 			return app.Record(duration)
 		},
@@ -180,6 +197,8 @@ func newRecordCommand(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&language, "language", "", "language code for multilingual models, empty for auto")
 	cmd.Flags().BoolVar(&diarize, "diarize", false, "identify speakers, overriding the saved setting")
 	cmd.Flags().BoolVar(&noDiarize, "no-diarize", false, "skip speaker identification, overriding the saved setting")
+	cmd.Flags().StringVar(&template, "template", "", "summary template to apply after recording (see `overheard templates`)")
+	cmd.Flags().BoolVar(&noSummary, "no-summary", false, "skip the saved summary template for this recording")
 	return cmd
 }
 
@@ -213,6 +232,60 @@ func newTranscribeCommand(opts *cliOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&diarize, "diarize", false, "identify speakers, overriding the saved setting")
 	cmd.Flags().BoolVar(&noDiarize, "no-diarize", false, "skip speaker identification, overriding the saved setting")
 	return cmd
+}
+
+func newSummarizeCommand(opts *cliOptions) *cobra.Command {
+	var template, baseURL, model string
+	cmd := &cobra.Command{
+		Use:   "summarize <session>",
+		Short: "Create or replace a meeting summary",
+		Long: `Create or replace a meeting summary with an OpenAI-compatible endpoint.
+
+The endpoint, model and key normally come from Settings. Use the flags or
+OVERHEARD_SUMMARY_BASE_URL, OVERHEARD_SUMMARY_MODEL and
+OVERHEARD_SUMMARY_API_KEY to override them for one run.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir, err := resolveSessionDir(opts.sessionsDir, args[0])
+			if err != nil {
+				return err
+			}
+			app := NewWithContext(cmd.Context(), opts.sessionsDir, opts.modelsDir)
+			if err := app.applySummaryEndpointFlags(baseURL, model); err != nil {
+				return err
+			}
+			if err := app.RunSummary(dir, template); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), filepath.Join(dir, "summary.md"))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&template, "template", "", "summary template id (see `overheard templates`)")
+	cmd.Flags().StringVar(&baseURL, "summary-base-url", "", "OpenAI-compatible base URL, overriding the saved setting")
+	cmd.Flags().StringVar(&model, "summary-model", "", "chat model name, overriding the saved setting")
+	return cmd
+}
+
+func newTemplatesCommand(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:     "templates",
+		Aliases: []string{"summary-templates"},
+		Short:   "List summary templates",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "ID\tNAME\tKIND\tDESCRIPTION")
+			for _, t := range summaryTemplates(loadSettings()) {
+				kind := "built-in"
+				if !t.Builtin {
+					kind = "custom"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.ID, t.Name, kind, t.Description)
+			}
+			return w.Flush()
+		},
+	}
 }
 
 func newModelsCommand(opts *cliOptions) *cobra.Command {
@@ -310,7 +383,7 @@ func writeSessionTable(cmd *cobra.Command, sessions []sessionSummary) error {
 	return w.Flush()
 }
 
-func writeSessionDetail(cmd *cobra.Command, dir string, m sessionManifest, t *transcriptFile) error {
+func writeSessionDetail(cmd *cobra.Command, dir string, m sessionManifest, t *transcriptFile, summary *summaryFile) error {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Session:  %s\n", m.ID)
 	fmt.Fprintf(out, "Started:  %s\n", m.StartedAt.Local().Format("2006-01-02 15:04:05"))
@@ -323,14 +396,27 @@ func writeSessionDetail(cmd *cobra.Command, dir string, m sessionManifest, t *tr
 	fmt.Fprintln(out)
 	if t == nil || len(t.Segments) == 0 {
 		fmt.Fprintln(out, "No transcript yet. Run: overheard transcribe "+m.ID)
-		return nil
-	}
-	for _, seg := range t.Segments {
-		speaker := seg.Speaker
-		if speaker == "" {
-			speaker = speakerFor(seg.Origin)
+	} else {
+		for _, seg := range t.Segments {
+			speaker := seg.Speaker
+			if speaker == "" {
+				speaker = speakerFor(seg.Origin)
+			}
+			fmt.Fprintf(out, "%8s  %-4s  %s\n", formatClock(seg.StartMs), speaker, seg.Text)
 		}
-		fmt.Fprintf(out, "%8s  %-4s  %s\n", formatClock(seg.StartMs), speaker, seg.Text)
+	}
+	if summary != nil {
+		fmt.Fprintln(out)
+		if summary.Text != "" {
+			label := summary.TemplateName
+			if label == "" {
+				label = summary.Template
+			}
+			fmt.Fprintf(out, "Summary (%s, %s)\n\n", label, summary.Model)
+			fmt.Fprintln(out, strings.TrimSpace(summary.Text))
+		} else if summary.Error != "" {
+			fmt.Fprintf(out, "Summary failed: %s\n", summary.Error)
+		}
 	}
 	return nil
 }

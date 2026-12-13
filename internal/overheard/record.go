@@ -31,6 +31,7 @@ func (a *App) Record(d time.Duration) error {
 		return err
 	}
 	s.setModel(m.Spec.ID)
+	s.setSummaryTemplate(a.settingsSnapshot().SummaryTemplate)
 	r := newRecorder(s)
 	r.resolve = a.resolveTargets
 	if err := r.start(a.ctx); err != nil {
@@ -59,6 +60,12 @@ func (a *App) Record(d time.Duration) error {
 
 	if err := finalizeSession(a.ctx, s, parts, a.decodeSetupFor(m, progress), progress); err != nil {
 		return err
+	}
+	if s.summaryTemplate() != "" {
+		a.autoSummarize(a.ctx, s, progress)
+		if sf, err := readSummary(s.Dir); err == nil && sf.Error != "" {
+			fmt.Fprintf(os.Stderr, "summary: %s\n", sf.Error)
+		}
 	}
 	fmt.Println(s.Dir)
 	return nil

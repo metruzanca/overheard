@@ -15,6 +15,13 @@ type settings struct {
 	Language             string `json:"language,omitempty"`
 	Diarize              bool   `json:"diarize"`
 	DisableEchoReduction bool   `json:"disable_echo_reduction,omitempty"`
+
+	// Summaries are opt-in. BaseURL and Model must both be set before the
+	// feature does anything; the API key stays in secrets.json.
+	SummaryBaseURL   string            `json:"summary_base_url,omitempty"`
+	SummaryModel     string            `json:"summary_model,omitempty"`
+	SummaryTemplate  string            `json:"summary_template,omitempty"`
+	SummaryTemplates []summaryTemplate `json:"summary_templates,omitempty"`
 }
 
 func settingsPath() (string, error) {

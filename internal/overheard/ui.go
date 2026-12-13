@@ -36,19 +36,22 @@ type ui struct {
 	progress     *gtk.ProgressBar
 	progressText *gtk.Label
 
-	stack      *adw.ViewStack
-	list       *gtk.ListBox
-	rows       []sessionSummary
-	title      *gtk.Label
-	buffer     *gtk.TextBuffer
-	modelLabel *gtk.Label
-	mediaSlot  *gtk.Box
-	controls   *gtk.MediaControls
-	media      *gtk.MediaFile
-	reveal     *gtk.Button
-	retry      *gtk.Button
-	delete     *gtk.Button
-	speakerBox *gtk.Box
+	stack       *adw.ViewStack
+	list        *gtk.ListBox
+	rows        []sessionSummary
+	title       *gtk.Label
+	buffer      *gtk.TextBuffer
+	detailStack *gtk.Stack
+	summaryBuf  *gtk.TextBuffer
+	modelLabel  *gtk.Label
+	mediaSlot   *gtk.Box
+	controls    *gtk.MediaControls
+	media       *gtk.MediaFile
+	reveal      *gtk.Button
+	retry       *gtk.Button
+	summarize   *gtk.Button
+	delete      *gtk.Button
+	speakerBox  *gtk.Box
 
 	micRow      *adw.ComboRow
 	systemRow   *adw.ComboRow
@@ -69,6 +72,19 @@ type ui struct {
 	speakerChips []*gtk.Button
 	speakerKeep  []any
 
+	summaryRow      *gtk.Box
+	summaryDrop     *gtk.DropDown
+	summaryChoices  []summaryTemplate
+	summaryReady    bool
+	summarySelected string
+	summarySyncing  bool
+
+	summaryGroup    *adw.PreferencesGroup
+	summaryBaseRow  *adw.EntryRow
+	summaryModelRow *adw.EntryRow
+	summaryKeyRow   *adw.PasswordEntryRow
+	summarySaveRow  *adw.ActionRow
+
 	downloadedGroup   *adw.PreferencesGroup
 	availableGroup    *adw.PreferencesGroup
 	langGroup         *adw.PreferencesGroup
@@ -84,24 +100,25 @@ type ui struct {
 	lastModelDownload bool
 	syncingModel      bool
 
-	keep           []any
-	selected       *sessionSummary
-	mediaDir       string
-	page           string
-	renderedID     string
-	renderedSt     string
-	renderedBody   string
-	recording      bool
-	busy           bool
-	diarizeEnabled bool
-	trayAvailable  bool
-	lastError      string
-	statusErr      bool
-	ticks          int
-	restoring      bool
-	hasError       bool
-	timer          uint32
-	dead           atomic.Bool
+	keep            []any
+	selected        *sessionSummary
+	mediaDir        string
+	page            string
+	renderedID      string
+	renderedSt      string
+	renderedBody    string
+	renderedSummary string
+	recording       bool
+	busy            bool
+	diarizeEnabled  bool
+	trayAvailable   bool
+	lastError       string
+	statusErr       bool
+	ticks           int
+	restoring       bool
+	hasError        bool
+	timer           uint32
+	dead            atomic.Bool
 }
 
 func buildUI(client *rpcClient, sessionsDir string, gapp *adw.Application) *ui {
@@ -247,9 +264,13 @@ func (u *ui) onPageChanged(name string) {
 	// Drop the transcript text with the page. It is re-rendered from disk
 	// when the selection comes back.
 	u.buffer.SetText("", -1)
+	if u.summaryBuf != nil {
+		u.summaryBuf.SetText("", -1)
+	}
 	u.renderedID = ""
 	u.renderedSt = ""
 	u.renderedBody = ""
+	u.renderedSummary = ""
 	if name == "settings" {
 		u.refreshSettingsPage()
 	}
@@ -284,6 +305,23 @@ func (u *ui) buildRecordPage() *gtk.Widget {
 	u.recordModel.AddCssClass("caption")
 	u.recordModel.AddCssClass("dim-label")
 	page.Append(&u.recordModel.Widget)
+
+	// The template chosen here is frozen into the session, so Stop can
+	// summarize without another click.
+	u.summaryRow = gtk.NewBox(gtk.OrientationHorizontalValue, 8)
+	u.summaryRow.SetHalign(gtk.AlignCenterValue)
+	u.summaryRow.SetVisible(false)
+	summaryLabel := gtk.NewLabel("Summary")
+	summaryLabel.AddCssClass("dim-label")
+	u.summaryRow.Append(&summaryLabel.Widget)
+	u.summaryDrop = gtk.NewDropDownFromStrings([]string{"No summary"})
+	u.summaryDrop.SetTooltipText("Generate a summary when the recording stops")
+	var onSummary func(gobject.Object, uintptr)
+	onSummary = func(gobject.Object, uintptr) { u.summaryTemplateChanged() }
+	u.summaryDrop.ConnectNotify(&onSummary)
+	u.keep = append(u.keep, &onSummary)
+	u.summaryRow.Append(&u.summaryDrop.Widget)
+	page.Append(&u.summaryRow.Widget)
 
 	// Deferring to the tray only works when the desktop has one. Say so when
 	// it does not, because closing the window will then stop the recorder.
@@ -384,8 +422,10 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.mediaSlot = gtk.NewBox(gtk.OrientationVerticalValue, 0)
 	detail.Append(&u.mediaSlot.Widget)
 
+	u.detailStack = gtk.NewStack()
+	u.detailStack.SetVexpand(true)
+
 	textScroll := gtk.NewScrolledWindow()
-	textScroll.SetVexpand(true)
 	textView := gtk.NewTextView()
 	u.buffer = textView.GetBuffer()
 	textView.SetBuffer(u.buffer)
@@ -396,7 +436,26 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	textView.SetLeftMargin(8)
 	textView.SetRightMargin(8)
 	textScroll.SetChild(&textView.Widget)
-	detail.Append(&textScroll.Widget)
+	u.detailStack.AddTitled(&textScroll.Widget, "transcript", "Transcript")
+
+	summaryScroll := gtk.NewScrolledWindow()
+	summaryView := gtk.NewTextView()
+	u.summaryBuf = summaryView.GetBuffer()
+	summaryView.SetBuffer(u.summaryBuf)
+	summaryView.SetEditable(false)
+	summaryView.SetCursorVisible(false)
+	summaryView.SetWrapMode(gtk.WrapWordCharValue)
+	summaryView.SetTopMargin(8)
+	summaryView.SetLeftMargin(8)
+	summaryView.SetRightMargin(8)
+	summaryScroll.SetChild(&summaryView.Widget)
+	u.detailStack.AddTitled(&summaryScroll.Widget, "summary", "Summary")
+
+	detailSwitch := gtk.NewStackSwitcher()
+	detailSwitch.SetStack(u.detailStack)
+	detailSwitch.SetHalign(gtk.AlignStartValue)
+	detail.Append(&detailSwitch.Widget)
+	detail.Append(&u.detailStack.Widget)
 
 	actions := gtk.NewBox(gtk.OrientationHorizontalValue, 8)
 	u.reveal = gtk.NewButtonWithLabel("Open folder")
@@ -423,6 +482,18 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.keep = append(u.keep, &onRetry)
 	u.retry.ConnectClicked(&onRetry)
 	actions.Append(&u.retry.Widget)
+
+	u.summarize = gtk.NewButtonWithLabel("Summarize")
+	u.summarize.SetVisible(false)
+	var onSummarize func(gtk.Button)
+	onSummarize = func(gtk.Button) {
+		if u.selected != nil {
+			u.promptSummarize()
+		}
+	}
+	u.keep = append(u.keep, &onSummarize)
+	u.summarize.ConnectClicked(&onSummarize)
+	actions.Append(&u.summarize.Widget)
 
 	u.delete = gtk.NewButtonWithLabel("Delete")
 	u.delete.AddCssClass("destructive-action")
@@ -490,6 +561,46 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	u.keep = append(u.keep, &onDiarize)
 	u.speakerGroup.Add(&u.diarizeRow.Widget)
 	page.Add(u.speakerGroup)
+
+	u.summaryGroup = adw.NewPreferencesGroup()
+	u.summaryGroup.SetTitle("Meeting summaries")
+	u.summaryGroup.SetDescription("Optional. After transcription, the text of the transcript is sent to an OpenAI-compatible chat completions endpoint you choose. Audio never leaves the machine. The key is stored in your config folder with owner-only permissions.")
+
+	u.summaryBaseRow = adw.NewEntryRow()
+	u.summaryBaseRow.SetTitle("Endpoint URL")
+	u.summaryBaseRow.SetShowApplyButton(false)
+	u.summaryGroup.Add(&u.summaryBaseRow.Widget)
+
+	u.summaryModelRow = adw.NewEntryRow()
+	u.summaryModelRow.SetTitle("Model")
+	u.summaryModelRow.SetShowApplyButton(false)
+	u.summaryGroup.Add(&u.summaryModelRow.Widget)
+
+	u.summaryKeyRow = adw.NewPasswordEntryRow()
+	u.summaryKeyRow.SetTitle("API key")
+	u.summaryKeyRow.SetShowApplyButton(false)
+	u.summaryGroup.Add(&u.summaryKeyRow.EntryRow.Widget)
+
+	u.summarySaveRow = adw.NewActionRow()
+	u.summarySaveRow.SetTitle("Save endpoint")
+	u.summarySaveRow.SetSubtitle("Base URL and model are required, for example https://api.openai.com/v1 with gpt-4o-mini. The key is optional for local servers.")
+	saveSummary := gtk.NewButtonWithLabel("Save")
+	saveSummary.AddCssClass("suggested-action")
+	var onSaveSummary func(gtk.Button)
+	onSaveSummary = func(gtk.Button) { u.saveSummaryConfig() }
+	saveSummary.ConnectClicked(&onSaveSummary)
+	u.keep = append(u.keep, &onSaveSummary)
+	u.summarySaveRow.AddSuffix(&saveSummary.Widget)
+
+	clearKey := gtk.NewButtonWithLabel("Remove key")
+	clearKey.AddCssClass("flat")
+	var onClearKey func(gtk.Button)
+	onClearKey = func(gtk.Button) { u.clearSummaryKey() }
+	clearKey.ConnectClicked(&onClearKey)
+	u.keep = append(u.keep, &onClearKey)
+	u.summarySaveRow.AddSuffix(&clearKey.Widget)
+	u.summaryGroup.Add(&u.summarySaveRow.Widget)
+	page.Add(u.summaryGroup)
 
 	u.downloadedGroup = adw.NewPreferencesGroup()
 	u.downloadedGroup.SetTitle("Downloaded models")
@@ -956,6 +1067,129 @@ func (u *ui) refreshSettingsPage() {
 	u.syncingDiar = false
 
 	u.refreshRecognition()
+	u.refreshSummaryConfig()
+}
+
+// refreshSummaryConfig mirrors the daemon's endpoint and template list into
+// the record page picker and the settings rows. It never receives the key.
+func (u *ui) refreshSummaryConfig() {
+	if u.summaryDrop == nil {
+		return
+	}
+	view, err := u.client.SummaryConfig()
+	if err != nil {
+		u.summaryReady = false
+		if u.summaryRow != nil {
+			u.summaryRow.SetVisible(false)
+		}
+		return
+	}
+	u.summaryReady = view.Ready
+	choices := make([]summaryTemplate, 0, len(view.Templates)+1)
+	choices = append(choices, summaryTemplate{ID: "", Name: "No summary"})
+	choices = append(choices, view.Templates...)
+	u.summaryChoices = choices
+	labels := make([]string, 0, len(choices))
+	selected := uint32(0)
+	for i, t := range choices {
+		labels = append(labels, t.Name)
+		if t.ID == view.Template {
+			selected = uint32(i)
+		}
+	}
+	u.summarySyncing = true
+	list := gtk.NewStringList(labels)
+	u.summaryDrop.SetModel(list)
+	list.Unref()
+	u.summaryDrop.SetSelected(selected)
+	u.summarySyncing = false
+	u.summarySelected = view.Template
+	u.summaryRow.SetVisible(view.Ready)
+
+	if u.summaryBaseRow != nil {
+		u.summaryBaseRow.SetText(view.BaseURL)
+		u.summaryModelRow.SetText(view.Model)
+		u.summaryKeyRow.SetText("")
+		if view.HasKey {
+			u.summarySaveRow.SetSubtitle("A key is stored. Leave the key empty to keep it, or type a new one.")
+		} else {
+			u.summarySaveRow.SetSubtitle("Base URL and model are required, for example https://api.openai.com/v1 with gpt-4o-mini. The key is optional for local servers.")
+		}
+	}
+	if u.selected != nil {
+		u.showDetail(*u.selected)
+	}
+}
+
+func (u *ui) summaryTemplateChanged() {
+	if u.summarySyncing || u.summaryDrop == nil {
+		return
+	}
+	idx := int(u.summaryDrop.GetSelected())
+	id := ""
+	if idx > 0 && idx < len(u.summaryChoices) {
+		id = u.summaryChoices[idx].ID
+	}
+	if id == u.summarySelected {
+		return
+	}
+	u.summarySelected = id
+	go func() {
+		if err := u.client.SetSummaryTemplate(id); err != nil {
+			u.idle(func() {
+				u.showError(err.Error())
+				u.refreshSummaryConfig()
+			})
+		}
+	}()
+}
+
+// setSummarySelection mirrors a template chosen elsewhere without firing the
+// notify handler that would send it back.
+func (u *ui) setSummarySelection(id string) {
+	if u.summaryDrop == nil || id == u.summarySelected {
+		return
+	}
+	idx := 0
+	for i, t := range u.summaryChoices {
+		if t.ID == id {
+			idx = i
+			break
+		}
+	}
+	u.summarySyncing = true
+	u.summaryDrop.SetSelected(uint32(idx))
+	u.summarySyncing = false
+	u.summarySelected = id
+}
+
+func (u *ui) saveSummaryConfig() {
+	if u.summaryBaseRow == nil {
+		return
+	}
+	base := u.summaryBaseRow.GetText()
+	model := u.summaryModelRow.GetText()
+	key := u.summaryKeyRow.GetText()
+	go func() {
+		err := u.client.SetSummaryConfig(base, model, key)
+		u.idle(func() {
+			if err != nil {
+				u.showError(err.Error())
+				return
+			}
+			u.refreshSummaryConfig()
+		})
+	}()
+}
+
+func (u *ui) clearSummaryKey() {
+	go func() {
+		if err := u.client.ClearSummaryKey(); err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+			return
+		}
+		u.idle(func() { u.refreshSummaryConfig() })
+	}()
 }
 
 // fillDeviceCombo rebuilds one combo. Index 0 is Automatic; the rest map to
@@ -1099,6 +1333,16 @@ func (u *ui) applyStatus(st Status) {
 			u.recordModel.SetLabel(text)
 			u.recordModel.SetTooltipText("Selected in Settings › Downloaded models")
 		}
+	}
+	if u.summaryRow != nil && st.SummaryReady != u.summaryReady {
+		u.summaryReady = st.SummaryReady
+		u.summaryRow.SetVisible(st.SummaryReady)
+		if u.selected != nil {
+			u.showDetail(*u.selected)
+		}
+	}
+	if u.summaryDrop != nil && st.SummaryTemplate != u.summarySelected {
+		u.setSummarySelection(st.SummaryTemplate)
 	}
 	if st.Recording {
 		u.recording = true
@@ -1269,11 +1513,16 @@ func (u *ui) clearDetail() {
 	u.renderedID = ""
 	u.renderedSt = ""
 	u.renderedBody = ""
+	u.renderedSummary = ""
 	u.releaseMedia()
 	u.title.SetLabel("Select a session")
 	u.modelLabel.SetLabel("")
 	u.buffer.SetText("", -1)
+	if u.summaryBuf != nil {
+		u.summaryBuf.SetText("", -1)
+	}
 	u.retry.SetVisible(false)
+	u.summarize.SetVisible(false)
 	u.reveal.SetVisible(false)
 	u.delete.SetVisible(false)
 }
@@ -1353,6 +1602,9 @@ func (u *ui) buildRow(s sessionSummary) *gtk.ListBoxRow {
 func statusLabel(s sessionSummary) string {
 	switch s.Status {
 	case statusDone:
+		if s.SummaryError != "" {
+			return formatDuration(s.DurationMs) + ", summary failed"
+		}
 		return formatDuration(s.DurationMs)
 	case statusRecording:
 		return "recording"
@@ -1377,6 +1629,7 @@ func (u *ui) selectRow(index int) {
 	u.selected = &s
 	u.renderedID = ""
 	u.renderedBody = ""
+	u.renderedSummary = ""
 	u.showDetail(s)
 }
 
@@ -1396,6 +1649,27 @@ func (u *ui) showDetail(s sessionSummary) {
 		u.retry.SetLabel("Transcribe")
 		u.retry.SetTooltipText("Transcribe this session")
 	}
+
+	u.summarize.SetVisible(s.HasAudio)
+	switch {
+	case !u.summaryReady:
+		u.summarize.SetSensitive(false)
+		u.summarize.SetTooltipText("Configure a summary endpoint in Settings first")
+	case !s.HasText:
+		u.summarize.SetSensitive(false)
+		u.summarize.SetTooltipText("Transcribe this session first")
+	default:
+		u.summarize.SetSensitive(true)
+		u.summarize.SetTooltipText("Create a summary from the transcript")
+	}
+	label := "Summarize"
+	if s.HasSummary {
+		label = "New summary"
+	}
+	if u.summarize.GetLabel() != label {
+		u.summarize.SetLabel(label)
+	}
+
 	u.delete.SetVisible(true)
 	if ok, why, err := u.client.CanDelete(s.Dir); err != nil {
 		u.delete.SetSensitive(true)
@@ -1436,23 +1710,142 @@ func (u *ui) showDetail(s sessionSummary) {
 	// Replacing the buffer resets the scroll position, so only do it when the
 	// session or its text actually changed. Refreshing the session list every
 	// few seconds must not disturb someone reading a transcript.
-	if u.renderedID == s.Dir && u.renderedBody == body {
-		u.renderedSt = s.Status
+	if u.renderedID != s.Dir || u.renderedBody != body {
+		u.renderedID = s.Dir
+		u.renderedBody = body
+		u.renderSpeakerChips(s.Dir, tf)
+
+		if markup {
+			u.buffer.SetText("", 0)
+			var iter gtk.TextIter
+			u.buffer.GetEndIter(&iter)
+			u.buffer.InsertMarkup(&iter, body, -1)
+		} else {
+			u.buffer.SetText(body, -1)
+		}
+	}
+	u.renderedSt = s.Status
+
+	summaryBody := u.summaryPaneBody(s.Dir)
+	summaryKey := s.Dir + "\x00" + summaryBody
+	if u.renderedSummary != summaryKey {
+		u.renderedSummary = summaryKey
+		u.summaryBuf.SetText(summaryBody, -1)
+	}
+}
+
+// summaryPaneBody renders what the Summary page shows for one session.
+func (u *ui) summaryPaneBody(dir string) string {
+	sf, err := readSummary(dir)
+	if err != nil {
+		return "No summary yet.\n\nChoose Summarize to make one from this transcript."
+	}
+	var b strings.Builder
+	if sf.Error != "" {
+		b.WriteString("Summary failed: ")
+		b.WriteString(sf.Error)
+		b.WriteString("\n\nFix the endpoint in Settings, then use Summarize to try again.")
+		return b.String()
+	}
+	name := sf.TemplateName
+	if name == "" {
+		name = sf.Template
+	}
+	fmt.Fprintf(&b, "%s · %s · %s\n", name, sf.Model, sf.CreatedAt.Local().Format("2006-01-02 15:04"))
+	if summaryStale(dir, sf) {
+		b.WriteString("\nThis summary was made from an earlier transcript. Use Summarize to refresh it.\n")
+	}
+	for _, w := range sf.Warnings {
+		fmt.Fprintf(&b, "\n%s\n", w)
+	}
+	b.WriteString("\n")
+	b.WriteString(strings.TrimSpace(sf.Text))
+	b.WriteString("\n")
+	return b.String()
+}
+
+// promptSummarize asks which template to use for the selected session.
+func (u *ui) promptSummarize() {
+	if u.selected == nil {
 		return
 	}
-	u.renderedID = s.Dir
-	u.renderedSt = s.Status
-	u.renderedBody = body
-	u.renderSpeakerChips(s.Dir, tf)
-
-	if markup {
-		u.buffer.SetText("", 0)
-		var iter gtk.TextIter
-		u.buffer.GetEndIter(&iter)
-		u.buffer.InsertMarkup(&iter, body, -1)
-	} else {
-		u.buffer.SetText(body, -1)
+	s := *u.selected
+	view, err := u.client.SummaryConfig()
+	if err != nil {
+		u.showError("could not read the summary settings: " + err.Error())
+		return
 	}
+	if !view.Ready {
+		u.showError("Configure a summary endpoint and model in Settings first.")
+		return
+	}
+	if !s.HasText {
+		u.showError("Transcribe this session before summarizing it.")
+		return
+	}
+	if len(view.Templates) == 0 {
+		u.showError("No summary templates are available.")
+		return
+	}
+
+	title := "Summarize session"
+	desc := "Choose a template. The transcript is sent to your endpoint."
+	if s.HasSummary {
+		title = "New summary"
+		desc = "Choose a template. The new summary replaces the current one."
+	}
+	dialog := adw.NewMessageDialog(&u.win.Window, title, desc)
+	dialog.AddResponse("cancel", "Cancel")
+	dialog.AddResponse("run", "Summarize")
+	dialog.SetResponseAppearance("run", adw.ResponseSuggestedValue)
+	dialog.SetDefaultResponse("run")
+	dialog.SetCloseResponse("cancel")
+	dialog.SetModal(true)
+	dialog.SetTransientFor(&u.win.Window)
+
+	templateRow := adw.NewComboRow()
+	templateRow.SetTitle("Template")
+	labels := make([]string, 0, len(view.Templates))
+	selected := 0
+	current := view.Template
+	if sf, err := readSummary(s.Dir); err == nil && sf.Template != "" {
+		current = sf.Template
+	}
+	for i, t := range view.Templates {
+		labels = append(labels, t.Name)
+		if t.ID == current {
+			selected = i
+		}
+	}
+	list := gtk.NewStringList(labels)
+	templateRow.SetModel(list)
+	list.Unref()
+	templateRow.SetSelected(uint32(selected))
+
+	group := adw.NewPreferencesGroup()
+	group.Add(&templateRow.Widget)
+
+	var onResponse func(adw.MessageDialog, string)
+	onResponse = func(_ adw.MessageDialog, id string) {
+		dialog.Close()
+		if id != "run" {
+			return
+		}
+		idx := int(templateRow.GetSelected())
+		if idx < 0 || idx >= len(view.Templates) {
+			return
+		}
+		tpl := view.Templates[idx]
+		go func() {
+			if err := u.client.Summarize(s.Dir, tpl.ID); err != nil {
+				u.idle(func() { u.showError(err.Error()) })
+			}
+		}()
+	}
+	dialog.ConnectResponse(&onResponse)
+	dialog.SetExtraChild(&group.Widget)
+	u.keep = append(u.keep, &onResponse, dialog)
+	dialog.Present()
 }
 
 // renderSpeakerChips rebuilds the rename buttons for one transcript.

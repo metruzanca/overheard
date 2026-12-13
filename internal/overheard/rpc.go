@@ -145,6 +145,42 @@ func (s *rpcServer) RenameSpeaker(dir, id, label string) *dbus.Error {
 	return nil
 }
 
+func (s *rpcServer) SummaryConfig() (string, *dbus.Error) {
+	raw, err := json.Marshal(s.app.summaryConfigView())
+	if err != nil {
+		return "", dbus.MakeFailedError(err)
+	}
+	return string(raw), nil
+}
+
+func (s *rpcServer) SetSummaryConfig(baseURL, model, apiKey string) *dbus.Error {
+	if err := s.app.setSummaryConfig(baseURL, model, apiKey); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
+func (s *rpcServer) ClearSummaryKey() *dbus.Error {
+	if err := s.app.clearSummaryKey(); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
+func (s *rpcServer) SetSummaryTemplate(id string) *dbus.Error {
+	if err := s.app.setSummaryTemplate(id); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
+func (s *rpcServer) Summarize(dir, templateID string) *dbus.Error {
+	if err := s.app.summarize(dir, templateID); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
 func (s *rpcServer) Quit() *dbus.Error {
 	// Answer the call first; shutting the recorder down can take a moment.
 	go func() {
@@ -291,6 +327,34 @@ func (c *rpcClient) SetEchoReduction(enabled bool) error {
 
 func (c *rpcClient) RenameSpeaker(dir, id, label string) error {
 	return c.obj.Call(daemonIface+".RenameSpeaker", 0, dir, id, label).Err
+}
+
+func (c *rpcClient) SummaryConfig() (summaryConfigView, error) {
+	var raw string
+	if err := c.obj.Call(daemonIface+".SummaryConfig", 0).Store(&raw); err != nil {
+		return summaryConfigView{}, err
+	}
+	var view summaryConfigView
+	if err := json.Unmarshal([]byte(raw), &view); err != nil {
+		return summaryConfigView{}, err
+	}
+	return view, nil
+}
+
+func (c *rpcClient) SetSummaryConfig(baseURL, model, apiKey string) error {
+	return c.obj.Call(daemonIface+".SetSummaryConfig", 0, baseURL, model, apiKey).Err
+}
+
+func (c *rpcClient) ClearSummaryKey() error {
+	return c.obj.Call(daemonIface+".ClearSummaryKey", 0).Err
+}
+
+func (c *rpcClient) SetSummaryTemplate(id string) error {
+	return c.obj.Call(daemonIface+".SetSummaryTemplate", 0, id).Err
+}
+
+func (c *rpcClient) Summarize(dir, templateID string) error {
+	return c.obj.Call(daemonIface+".Summarize", 0, dir, templateID).Err
 }
 
 func (c *rpcClient) Quit() error {

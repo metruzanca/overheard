@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -176,7 +177,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err := want.save(); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadSettings(); got != want {
+	if got := loadSettings(); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
