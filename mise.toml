@@ -2,15 +2,43 @@
 go = "1.27.3"
 
 [tasks.check]
-description = "Format, vet and test both builds"
+description = "Format, vet and test both builds, and validate AppStream metadata"
 run = '''
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-nix-shell --run 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+nix-shell --run '
+set -eu
+go_files=$(git ls-files --cached --others --exclude-standard "*.go")
+if [ -n "$go_files" ]; then
+  unformatted=$(printf "%s\n" "$go_files" | xargs -r gofmt -l)
+  if [ -n "$unformatted" ]; then
+    printf "%s\n" "$unformatted"
+    exit 1
+  fi
+fi
+appstreamcli validate --no-net data/io.github.metruzanca.Overheard.metainfo.xml
+adr_numbers=$(ls docs/adr | sed -nE "s/^([0-9]{4}[a-z]?)-.*/\1/p")
+dups=$(printf "%s\n" "$adr_numbers" | sort | uniq -d)
+if [ -n "$dups" ]; then
+  printf "duplicate ADR numbers: %s\n" "$dups"
+  exit 1
+fi
 go vet ./...
 go test ./...
 go vet -tags daemon ./...
-go test -tags daemon ./...'
+go test -tags daemon ./...
+'
+'''
+
+[tasks.smoke-rpc]
+description = "Exercise the daemon D-Bus API on a private bus, without a display"
+run = '''
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+bin="$PWD/.dev/bin"
+mkdir -p "$bin"
+go build -tags daemon -o "$bin/overheardd" .
+nix-shell --run "dbus-run-session -- scripts/smoke-rpc.sh '$bin/overheardd' '$PWD/.dev/smoke-rpc.log'"
 '''
 
 [tasks.build]

@@ -12,6 +12,11 @@ pkgs.mkShell {
   buildInputs = [
     pkgs.gtk4
     pkgs.libadwaita
+    # Checks and smoke tests: AppStream validation, a private session bus, and
+    # gdbus for driving the daemon without a display.
+    pkgs.appstream
+    pkgs.dbus
+    pkgs.glib
     # Capture and encoding. parec and pactl come from PulseAudio, which is
     # how PipeWire exposes sink monitors.
     pkgs.pipewire

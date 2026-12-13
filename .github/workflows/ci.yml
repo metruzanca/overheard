@@ -21,9 +21,19 @@ jobs:
       - name: Install GTK4 and libadwaita
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev appstream
       - name: Check formatting
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+        run: |
+          go_files=$(git ls-files --cached --others --exclude-standard "*.go")
+          if [ -n "$go_files" ]; then
+            unformatted=$(printf '%s\n' "$go_files" | xargs -r gofmt -l)
+            if [ -n "$unformatted" ]; then
+              printf '%s\n' "$unformatted"
+              exit 1
+            fi
+          fi
+      - name: Validate AppStream metadata
+        run: appstreamcli validate --no-net data/io.github.metruzanca.Overheard.metainfo.xml
       - name: Vet
         run: go vet ./...
       - name: Test
