@@ -4,6 +4,7 @@ package overheard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -71,6 +72,11 @@ type ui struct {
 	syncingEcho  bool
 	speakerChips []*gtk.Button
 	speakerKeep  []any
+
+	startupRow     *adw.SwitchRow
+	startupOn      bool
+	startupBusy    bool
+	syncingStartup bool
 
 	summaryRow      *gtk.Box
 	summaryDrop     *gtk.DropDown
@@ -158,7 +164,6 @@ func buildUI(client *rpcClient, sessionsDir string, gapp *adw.Application) *ui {
 
 	header := adw.NewHeaderBar()
 	header.SetTitleWidget(&switcher.Widget)
-	header.PackEnd(&buildMenuButton().Widget)
 
 	toolbar := adw.NewToolbarView()
 	toolbar.AddTopBar(&header.Widget)
@@ -523,6 +528,18 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 func (u *ui) buildSettingsPage() *gtk.Widget {
 	page := adw.NewPreferencesPage()
 
+	general := adw.NewPreferencesGroup()
+	general.SetTitle("General")
+	u.startupRow = adw.NewSwitchRow()
+	u.startupRow.SetTitle("Open on Startup")
+	u.startupRow.SetSubtitle("Start the tray daemon when you log in.")
+	var onStartup func(gobject.Object, uintptr)
+	onStartup = func(gobject.Object, uintptr) { u.startupChanged() }
+	u.startupRow.ConnectNotify(&onStartup)
+	u.keep = append(u.keep, &onStartup)
+	general.Add(&u.startupRow.Widget)
+	page.Add(general)
+
 	group := adw.NewPreferencesGroup()
 	group.SetTitle("Audio devices")
 	group.SetDescription("Automatic follows the desktop defaults and keeps following changes. A chosen device applies to the current recording from the next part.")
@@ -631,7 +648,84 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	u.keep = append(u.keep, &onLang)
 	u.langGroup.Add(&u.langRow.Widget)
 	page.Add(u.langGroup)
+
+	aboutGroup := adw.NewPreferencesGroup()
+	aboutRow := adw.NewActionRow()
+	aboutRow.SetTitle("About Overheard")
+	aboutRow.SetSubtitle("Version " + version)
+	aboutButton := gtk.NewButtonWithLabel("About")
+	aboutButton.AddCssClass("flat")
+	var onAbout func(gtk.Button)
+	onAbout = func(gtk.Button) { u.showAbout() }
+	aboutButton.ConnectClicked(&onAbout)
+	u.keep = append(u.keep, &onAbout)
+	aboutRow.AddSuffix(&aboutButton.Widget)
+	aboutGroup.Add(&aboutRow.Widget)
+	page.Add(aboutGroup)
 	return &page.Widget
+}
+
+// showAbout presents the application's about dialog.
+func (u *ui) showAbout() {
+	about := adw.NewAboutDialog()
+	about.SetApplicationName("Overheard")
+	about.SetApplicationIcon(appID)
+	about.SetDeveloperName("Metru")
+	about.SetVersion(version)
+	about.SetWebsite("https://github.com/metruzanca/overheard")
+	about.Present(&u.win.Widget)
+}
+
+// startupChanged applies the Open on Startup switch. The desktop portal may
+// take a moment and may refuse, so the row is disabled while it decides and
+// reverted when the answer is no.
+func (u *ui) startupChanged() {
+	if u.syncingStartup || u.startupBusy || u.startupRow == nil {
+		return
+	}
+	enabled := u.startupRow.GetActive()
+	if enabled == u.startupOn {
+		return
+	}
+	u.startupOn = enabled
+	u.startupBusy = true
+	u.startupRow.SetSensitive(false)
+	go func() {
+		got, err := setAutostart(context.Background(), enabled)
+		u.idle(func() {
+			u.startupBusy = false
+			u.startupRow.SetSensitive(true)
+			if err != nil {
+				u.setStartupState(!enabled)
+				if errors.Is(err, errAutostartDenied) {
+					u.showError("The desktop did not allow changing startup.")
+				} else {
+					u.showError("Could not change startup: " + err.Error())
+				}
+				return
+			}
+			// Reload first so a device or model change written by the daemon
+			// is kept.
+			cfg := loadSettings()
+			cfg.OpenOnStartup = got
+			if saveErr := cfg.save(); saveErr != nil {
+				u.showError("Save settings: " + saveErr.Error())
+			}
+			u.setStartupState(got)
+			if got != enabled {
+				u.showError("The desktop did not allow changing startup.")
+			}
+		})
+	}()
+}
+
+// setStartupState mirrors autostart into the row without re-triggering the
+// switch handler.
+func (u *ui) setStartupState(enabled bool) {
+	u.syncingStartup = true
+	u.startupOn = enabled
+	u.startupRow.SetActive(enabled)
+	u.syncingStartup = false
 }
 
 // refreshRecognition rebuilds the model cards from the daemon.
@@ -1074,6 +1168,10 @@ func (u *ui) refreshSettingsPage() {
 	u.diarizeOn = st.Diarize
 	u.diarizeRow.SetActive(st.Diarize)
 	u.syncingDiar = false
+
+	// Autostart is written by the window process, so settings.json is the
+	// source of truth rather than the daemon's startup snapshot.
+	u.setStartupState(loadSettings().OpenOnStartup)
 
 	u.refreshRecognition()
 	u.refreshSummaryConfig()

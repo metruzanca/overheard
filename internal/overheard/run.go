@@ -3,8 +3,6 @@
 package overheard
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -143,37 +141,11 @@ func RunGUI(sessionsDir, modelsDir string, hidden bool) {
 	onActivate := func(gio.Application) { showWindow() }
 	gapp.ConnectActivate(&onActivate)
 
-	currentSettings := loadSettings()
-	addToggleAction(gapp, "autostart", currentSettings.OpenOnStartup, func(enabled bool) (bool, error) {
-		got, err := setAutostart(context.Background(), enabled)
-		if err != nil {
-			return got, err
-		}
-		// Reload first so a device change written by the daemon is kept.
-		currentSettings = loadSettings()
-		currentSettings.OpenOnStartup = got
-		if err := currentSettings.save(); err != nil {
-			logf("autostart: save settings: %v", err)
-		}
-		return got, nil
-	}, func(err error) {
-		idle(func() { ensureUI().showError(err.Error()) })
-	})
-
 	addAction(gapp, "toggle-recording", func() {
 		if err := client.Toggle(); err != nil {
 			idle(func() { ensureUI().showError(err.Error()) })
 		}
 	})
-	addAction(gapp, "show-sessions", func() {
-		showWindow()
-		ensureUI().stack.SetVisibleChildName("sessions")
-	})
-	addAction(gapp, "show-settings", func() {
-		showWindow()
-		ensureUI().stack.SetVisibleChildName("settings")
-	})
-	addAction(gapp, "about", func() { showAbout(gapp) })
 	addAction(gapp, "quit", func() {
 		_ = client.Quit()
 		gapp.Quit()
@@ -235,75 +207,4 @@ func addAction(app *adw.Application, name string, fn func()) {
 	}
 	action.ConnectActivate(&onActivate)
 	app.AddAction(action)
-}
-
-// addToggleAction registers a boolean application action. change runs off the
-// main loop because the desktop portal may wait for the user, and returns the
-// state the desktop settled on. A nil result or an error leaves the menu state
-// where it was.
-func addToggleAction(app *adw.Application, name string, initial bool, change func(bool) (bool, error), onError func(error)) {
-	action := gio.NewSimpleActionStateful(name, nil, glib.NewVariantBoolean(initial))
-	var onChangeState func(gio.SimpleAction, uintptr)
-	onChangeState = func(current gio.SimpleAction, _ uintptr) {
-		requested := !current.GetState().GetBoolean()
-		action.SetEnabled(false)
-		go func() {
-			result, err := change(requested)
-			if err != nil {
-				idle(func() { action.SetEnabled(true) })
-				if onError != nil && !errors.Is(err, errAutostartDenied) {
-					onError(err)
-				}
-				return
-			}
-			idle(func() {
-				action.SetEnabled(true)
-				action.SetState(glib.NewVariantBoolean(result))
-			})
-			if result != requested && onError != nil {
-				onError(errAutostartDenied)
-			}
-		}()
-	}
-	action.ConnectChangeState(&onChangeState)
-	idleKeepMu.Lock()
-	idleKeep = append(idleKeep, &onChangeState)
-	idleKeepMu.Unlock()
-	app.AddAction(action)
-}
-
-func buildMenuButton() *gtk.MenuButton {
-	appSection := gio.NewMenu()
-	appSection.Append("Start/Stop Recording", "app.toggle-recording")
-	appSection.Append("Sessions", "app.show-sessions")
-	appSection.Append("Open on Startup", "app.autostart")
-	appSection.Append("About Overheard", "app.about")
-
-	quitSection := gio.NewMenu()
-	quitSection.Append("Quit", "app.quit")
-
-	menu := gio.NewMenu()
-	menu.AppendSection("", &appSection.MenuModel)
-	menu.AppendSection("", &quitSection.MenuModel)
-
-	button := gtk.NewMenuButton()
-	button.SetIconName("open-menu-symbolic")
-	button.SetMenuModel(&menu.MenuModel)
-	button.SetTooltipText("Main Menu")
-	return button
-}
-
-func showAbout(app *adw.Application) {
-	about := adw.NewAboutDialog()
-	about.SetApplicationName("Overheard")
-	about.SetApplicationIcon(appID)
-	about.SetDeveloperName("Metru")
-	about.SetVersion(version)
-	about.SetWebsite("https://github.com/metruzanca/overheard")
-
-	active := app.GetActiveWindow()
-	if active == nil {
-		return
-	}
-	about.Present(&active.Widget)
 }
