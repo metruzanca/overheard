@@ -334,6 +334,16 @@ func TestSetSummaryConfigStoresKeyPrivately(t *testing.T) {
 	if got := info.Mode().Perm(); got != 0o600 {
 		t.Errorf("secrets mode = %o, want 600", got)
 	}
+	settingsFile, err := settingsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(settingsFile); err == nil && strings.Contains(string(data), "secret") {
+		t.Error("the API key must not be written to settings.json")
+	}
+	if data, err := json.Marshal(view); err != nil || strings.Contains(string(data), "secret") {
+		t.Error("the config view must not carry the API key")
+	}
 	if err := a.clearSummaryKey(); err != nil {
 		t.Fatal(err)
 	}
