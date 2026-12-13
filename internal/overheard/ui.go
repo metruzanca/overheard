@@ -1668,11 +1668,16 @@ func (u *ui) promptRetranscribe() {
 	modelRow.SetModel(modelList)
 	modelList.Unref()
 	modelRow.SetSelected(uint32(selected))
-	box.Append(&modelRow.Widget)
+
+	// ComboRow only activates inside a list box, so give the dialog a
+	// preferences group instead of appending the rows to a plain box.
+	group := adw.NewPreferencesGroup()
+	group.Add(&modelRow.Widget)
 
 	langRow := adw.NewComboRow()
 	langRow.SetTitle("Language")
-	box.Append(&langRow.Widget)
+	group.Add(&langRow.Widget)
+	box.Append(&group.Widget)
 
 	fillLang := func(idx int) {
 		if idx < 0 || idx >= len(installed) {
