@@ -491,3 +491,35 @@ func TestRunSummarySynchronously(t *testing.T) {
 		t.Errorf("summary = %+v", sf)
 	}
 }
+
+// TestRunSummaryOutsideSessionsRoot pins the CLI behavior: an explicit path is
+// allowed even when it is not under the configured sessions directory.
+func TestRunSummaryOutsideSessionsRoot(t *testing.T) {
+	srv := newTestSummaryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"choices":[{"message":{"content":"# Summary\nDone."}}]}`)
+	})
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("OVERHEARD_SUMMARY_API_KEY", "")
+	t.Setenv("OVERHEARD_SUMMARY_BASE_URL", "")
+	t.Setenv("OVERHEARD_SUMMARY_MODEL", "")
+
+	a := New(t.TempDir(), t.TempDir())
+	dir := t.TempDir()
+	writeTestTranscript(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "session.json"), []byte(`{"schema":2,"id":"outside","status":"done"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setSummaryConfig(srv.URL, "test-model", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RunSummary(dir, "general"); err != nil {
+		t.Fatal(err)
+	}
+	sf, err := readSummary(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sf.Text, "Done.") {
+		t.Errorf("summary = %+v", sf)
+	}
+}
