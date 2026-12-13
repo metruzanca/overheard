@@ -31,7 +31,8 @@ one vendor, and without sending audio anywhere.
   built-ins.
 - The chosen template is frozen into `session.json` when recording starts and
   can still change while recording. Stop summarizes automatically when a
-  template is set; otherwise the Sessions page has a Summarize button.
+  template is set and an API key is configured; otherwise the Sessions page has
+  a Summarize button, which also serves keyless local servers.
 - Summary generation runs in the daemon, not the window, because it owns the
   session lifecycle, the saved endpoint and the secrets. The window triggers it
   over D-Bus like Re-transcribe.
