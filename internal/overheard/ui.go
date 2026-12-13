@@ -90,6 +90,7 @@ type ui struct {
 	page           string
 	renderedID     string
 	renderedSt     string
+	renderedBody   string
 	recording      bool
 	busy           bool
 	diarizeEnabled bool
@@ -248,6 +249,7 @@ func (u *ui) onPageChanged(name string) {
 	u.buffer.SetText("", -1)
 	u.renderedID = ""
 	u.renderedSt = ""
+	u.renderedBody = ""
 	if name == "settings" {
 		u.refreshSettingsPage()
 	}
@@ -1231,6 +1233,9 @@ func (u *ui) refreshSessions() {
 	if err != nil {
 		return
 	}
+	if sameSummaries(u.rows, summaries) {
+		return
+	}
 	u.rows = summaries
 	u.list.RemoveAll()
 	for _, s := range summaries {
@@ -1250,6 +1255,8 @@ func (u *ui) refreshSessions() {
 		}
 		// Refresh the pane in place. The summary may have changed from
 		// pending to done while the row stayed selected.
+		selected := s
+		u.selected = &selected
 		u.showDetail(s)
 		return
 	}
@@ -1261,6 +1268,7 @@ func (u *ui) clearDetail() {
 	u.selected = nil
 	u.renderedID = ""
 	u.renderedSt = ""
+	u.renderedBody = ""
 	u.releaseMedia()
 	u.title.SetLabel("Select a session")
 	u.modelLabel.SetLabel("")
@@ -1368,6 +1376,7 @@ func (u *ui) selectRow(index int) {
 	s := u.rows[index]
 	u.selected = &s
 	u.renderedID = ""
+	u.renderedBody = ""
 	u.showDetail(s)
 }
 
@@ -1409,27 +1418,40 @@ func (u *ui) showDetail(s sessionSummary) {
 		u.releaseMedia()
 	}
 
-	if u.renderedID == s.Dir && u.renderedSt == s.Status {
+	body := ""
+	markup := false
+	var tf *transcriptFile
+	if t, err := readTranscript(filepath.Join(s.Dir, "transcript.json")); err == nil {
+		tf = &t
+		body = renderTranscriptMarkup(t)
+		markup = true
+	} else if data, err := os.ReadFile(filepath.Join(s.Dir, "transcript.md")); err == nil {
+		body = string(data)
+	} else if s.Error != "" {
+		body = s.Error
+	} else {
+		body = "No transcript yet."
+	}
+
+	// Replacing the buffer resets the scroll position, so only do it when the
+	// session or its text actually changed. Refreshing the session list every
+	// few seconds must not disturb someone reading a transcript.
+	if u.renderedID == s.Dir && u.renderedBody == body {
+		u.renderedSt = s.Status
 		return
 	}
 	u.renderedID = s.Dir
 	u.renderedSt = s.Status
+	u.renderedBody = body
+	u.renderSpeakerChips(s.Dir, tf)
 
-	if tf, err := readTranscript(filepath.Join(s.Dir, "transcript.json")); err == nil {
-		u.renderSpeakerChips(s.Dir, &tf)
+	if markup {
 		u.buffer.SetText("", 0)
 		var iter gtk.TextIter
 		u.buffer.GetEndIter(&iter)
-		u.buffer.InsertMarkup(&iter, renderTranscriptMarkup(tf), -1)
-	} else if data, err := os.ReadFile(filepath.Join(s.Dir, "transcript.md")); err == nil {
-		u.renderSpeakerChips(s.Dir, nil)
-		u.buffer.SetText(string(data), -1)
-	} else if s.Error != "" {
-		u.renderSpeakerChips(s.Dir, nil)
-		u.buffer.SetText(s.Error, -1)
+		u.buffer.InsertMarkup(&iter, body, -1)
 	} else {
-		u.renderSpeakerChips(s.Dir, nil)
-		u.buffer.SetText("No transcript yet.", -1)
+		u.buffer.SetText(body, -1)
 	}
 }
 
@@ -1493,6 +1515,7 @@ func (u *ui) renameSpeakerDialog(dir string, sp speakerInfo) {
 			}
 			u.idle(func() {
 				u.renderedID = ""
+				u.renderedBody = ""
 				if u.selected != nil {
 					u.showDetail(*u.selected)
 				}

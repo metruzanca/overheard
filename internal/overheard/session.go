@@ -249,6 +249,26 @@ type sessionSummary struct {
 	Diarized   bool      `json:"diarized"`
 }
 
+// sameSummaries reports whether the visible session list is unchanged. The
+// window uses it to avoid rebuilding rows and re-rendering the transcript on
+// every poll.
+func sameSummaries(a, b []sessionSummary) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.Dir != y.Dir || x.ID != y.ID || x.Status != y.Status ||
+			x.DurationMs != y.DurationMs || x.Snippet != y.Snippet ||
+			x.Model != y.Model || x.Error != y.Error ||
+			x.HasAudio != y.HasAudio || x.HasText != y.HasText ||
+			x.Diarized != y.Diarized || !x.StartedAt.Equal(y.StartedAt) {
+			return false
+		}
+	}
+	return true
+}
+
 func loadSessions(root string) ([]sessionSummary, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {

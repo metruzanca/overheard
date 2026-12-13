@@ -413,3 +413,32 @@ func TestLoadSessionsMarksInterruptedRecording(t *testing.T) {
 		t.Errorf("live session status = %q, want %q", got, statusRecording)
 	}
 }
+
+func TestSameSummaries(t *testing.T) {
+	base := []sessionSummary{{
+		Dir:       "/sessions/a",
+		ID:        "a",
+		StartedAt: time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC),
+		Status:    statusDone,
+		Model:     "whisper-small",
+		Snippet:   "hello",
+		HasAudio:  true,
+		HasText:   true,
+	}}
+	if !sameSummaries(base, append([]sessionSummary(nil), base...)) {
+		t.Error("identical summaries should match")
+	}
+	changed := append([]sessionSummary(nil), base...)
+	changed[0].Status = statusFailed
+	if sameSummaries(base, changed) {
+		t.Error("a status change should differ")
+	}
+	changed = append([]sessionSummary(nil), base...)
+	changed[0].Snippet = "hello again"
+	if sameSummaries(base, changed) {
+		t.Error("a snippet change should differ")
+	}
+	if sameSummaries(base, nil) {
+		t.Error("a removed session should differ")
+	}
+}
