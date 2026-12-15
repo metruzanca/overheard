@@ -91,6 +91,20 @@ func TestSpeakerLabelerKeepsNames(t *testing.T) {
 	}
 }
 
+func TestSpeakerLabelerShiftedForChunks(t *testing.T) {
+	labeler, _ := newSpeakerLabeler(originMic, []speakerTurn{
+		{StartMs: 0, EndMs: 1000, Cluster: 0},
+		{StartMs: 2500, EndMs: 4000, Cluster: 1},
+	}, nil)
+	shifted := labeler.shifted(2000)
+	if label, _ := shifted.lookup(500); label != "Me 2" {
+		t.Errorf("chunk-local 500 ms should map to track 2500 ms, got %q", label)
+	}
+	if label, _ := labeler.lookup(2500); label == "" {
+		t.Error("unshifted lookup should still work")
+	}
+}
+
 func TestSegmentsSplitWhenSpeakerChanges(t *testing.T) {
 	labeler, _ := newSpeakerLabeler(originMic, []speakerTurn{
 		{StartMs: 0, EndMs: 500, Cluster: 0},

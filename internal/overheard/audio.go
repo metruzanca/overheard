@@ -220,10 +220,6 @@ func runFFmpeg(args ...string) error {
 	return nil
 }
 
-func encodeOpus(wav, out string) error {
-	return runFFmpeg("-i", wav, "-c:a", "libopus", "-b:a", "64k", "-ar", "48000", "-ac", "2", out)
-}
-
 func makeASRWav(wav, out string) error {
 	return runFFmpeg("-i", wav, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out)
 }

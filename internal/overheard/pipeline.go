@@ -144,16 +144,21 @@ func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progr
 		}
 	}
 
+	budget := recognitionBudgetFor(m)
+	logf("transcription budget: %d MiB, %d s chunks, %d threads",
+		budget.LimitBytes>>20, budget.ChunkMs/1000, budget.Threads)
 	for i, origin := range origins {
 		asr, ok := asrPaths[origin]
 		if !ok {
 			continue
 		}
+		base := 0.1 + 0.8*float64(i)/float64(len(origins))
+		span := 0.8 / float64(len(origins))
 
 		var labeler *speakerLabeler
 		if setup.Diarizer != nil {
-			report(progress, 0.1+0.8*float64(i)/float64(len(origins)), "Identifying speakers on "+origin)
-			turns, err := diarizeTrack(ctx, *setup.Diarizer, asr, modelThreads)
+			report(progress, base, "Identifying speakers on "+origin)
+			turns, err := diarizeTrackWithLimit(ctx, *setup.Diarizer, asr, budget.Threads, budget.LimitBytes)
 			if err != nil {
 				if ctx.Err() != nil {
 					return failSession(s, ctx.Err())
@@ -167,13 +172,20 @@ func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progr
 			}
 		}
 
-		report(progress, 0.1+0.8*float64(i)/float64(len(origins)), "Transcribing "+origin)
-		segs, err := transcribeTrack(ctx, m, asr, modelThreads, labeler)
+		report(progress, base, "Transcribing "+origin)
+		segs, err := transcribeTrackChunks(ctx, m, asr, budget.Threads, labeler, budget.LimitBytes, budget.ChunkMs,
+			func(done, total int) {
+				if total == 0 {
+					return
+				}
+				frac := base + span*float64(done)/float64(total)
+				report(progress, frac, fmt.Sprintf("Transcribing %s, %d%%", origin, 100*done/total))
+			})
 		if err != nil {
 			return failSession(s, fmt.Errorf("transcribe %s: %w", origin, err))
 		}
 		byOrigin[origin] = segs
-		report(progress, 0.1+0.8*float64(i+1)/float64(len(origins)), "Transcribed "+origin)
+		report(progress, base+span, "Transcribed "+origin)
 	}
 
 	s.mu.Lock()

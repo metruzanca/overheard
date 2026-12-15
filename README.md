@@ -102,9 +102,9 @@ recording only; `record --no-summary` skips the saved one.
 - Capture goes through the PulseAudio compatibility layer. The mic is `@DEFAULT_SOURCE@` and the system track is the default sink's `.monitor` source, both recorded with `parec`. PipeWire does not expose those monitor nodes to `pw-record`.
 - The tray daemon (`overheardd`) owns recording and the tray icon and links no GTK. The window (`overheard`) is a separate process that talks to it over D-Bus, so closing the window returns its memory while recording continues.
 - Both defaults are polled once a second through `pactl`. A change rotates a part and keeps the session going.
-- Parts are raw 48 kHz stereo PCM until Stop, then assembled with silence gaps into one timeline per track.
-- ffmpeg writes the Opus archives, the playback mix, and a 16 kHz mono copy for recognition. With echo reduction on, it also runs an adaptive filter on the microphone using the system track as the reference, both for the mix and for recognition.
-- sherpa-onnx decodes each track, tokens are grouped into segments at pauses and sentence boundaries, and both tracks are merged by timestamp.
+- Parts stream from `parec` through ffmpeg into Ogg Opus files on disk while recording, and each part is recorded in `session.json` as soon as it starts. A crash leaves playable audio; the daemon assembles interrupted sessions into archived tracks at the next start without transcribing them.
+- At Stop, ffmpeg assembles the parts with silence gaps directly into the Opus archives and playback mix. With echo reduction on, it also runs an adaptive filter on the microphone using the system track as the reference, both for the mix and for recognition.
+- Recognition uses a 16 kHz mono copy split into bounded chunks at quiet points. Each chunk runs in its own sherpa-onnx process under a memory cap derived from RAM, the model size and the chunk duration, with a parent watchdog and rlimits enforcing the cap. Tokens are grouped into segments at pauses and sentence boundaries, chunk timestamps are offset onto the track timeline, and both tracks are merged by timestamp.
 - With speaker identification on, sherpa-onnx diarizes each track before decoding. Segments break where the speaker changes, and labels default to Me or Them when a track has one voice.
 - A summary is one `POST <base>/chat/completions` request with the template as the system message and the transcript as the user message. The daemon makes the request and writes `summary.json` and `summary.md` beside the transcript.
 
@@ -117,6 +117,6 @@ recording only; `record --no-summary` skips the saved one.
 - Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time. Speaker identification adds roughly a tenth to a third of the audio duration per track.
 - Summaries depend on the transcript and the model you choose. Treat them as a draft; the transcript stays the source of truth. Transcripts longer than 150,000 characters are truncated, and the summary says where.
 - A summary keeps the endpoint and model that made it, so changing the model later does not rewrite old summaries. Re-transcribe and summarize again for a fresh one.
-- The intermediate WAV has a 4 GB limit, roughly six hours per session.
+- Recognition chunk length and memory cap scale with available RAM and model size. Set `OVERHEARD_ASR_MEMORY_MB` to override the cap for one run.
 - Requires the PulseAudio compatibility service (`pipewire-pulse`).
 - The tray icon needs a StatusNotifierItem host. KDE Plasma, Cinnamon, LXQt and Budgie provide one, GNOME needs the AppIndicator extension, and XFCE or MATE need a panel plugin. Without a host the app still records from the window, but closing the window quits the recorder, and the Record page says so. Plasma recolors the symbolic idle icon to match its panel; GNOME gets the white icon because its top bar stays dark.

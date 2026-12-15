@@ -472,7 +472,7 @@ func (a *App) recoverInterrupted() {
 		}
 		dir := filepath.Join(a.sessionsDir, e.Name())
 		s, err := openSession(dir)
-		if err != nil || s.Manifest.Status != statusRecording || recordingAlive(dir) {
+		if err != nil || (s.Manifest.Status != statusRecording && s.Manifest.Status != statusInterrupted) || recordingAlive(dir) {
 			continue
 		}
 		if fileExists(trackPath(dir, originMic)) || fileExists(trackPath(dir, originSystem)) {

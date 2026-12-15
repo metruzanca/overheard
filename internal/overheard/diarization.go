@@ -61,11 +61,18 @@ var diarizationLine = regexp.MustCompile(`^\s*([0-9]+(?:\.[0-9]+)?)\s+--\s+([0-9
 // config dump and timing chatter around the turns, so only lines matching the
 // turn format are read.
 func diarizeTrack(ctx context.Context, d diarizationSet, wav string, threads int) ([]speakerTurn, error) {
+	return diarizeTrackWithLimit(ctx, d, wav, threads, 0)
+}
+
+func diarizeTrackWithLimit(ctx context.Context, d diarizationSet, wav string, threads int, limit int64) ([]speakerTurn, error) {
 	cmd := diarizeCmd(ctx, d, wav, threads)
+	if err := wrapWithLimit(cmd, limit); err != nil {
+		return nil, err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := runMonitored(ctx, cmd, limit); err != nil {
 		return nil, withCommandOutput(fmt.Errorf("sherpa-onnx speaker diarization: %w", err), stderr.String())
 	}
 	turns, err := parseDiarizationOutput(stdout.String())
@@ -116,7 +123,17 @@ type labeledTurn struct {
 // speakerLabeler maps a point in time to a speaker. A nil labeler means
 // diarization is off and the caller should fall back to the origin label.
 type speakerLabeler struct {
-	turns []labeledTurn
+	turns    []labeledTurn
+	offsetMs int64
+}
+
+// shifted returns a view of the labeler for a chunk that started at offsetMs
+// on the track timeline.
+func (l *speakerLabeler) shifted(offsetMs int64) *speakerLabeler {
+	if l == nil {
+		return nil
+	}
+	return &speakerLabeler{turns: l.turns, offsetMs: l.offsetMs + offsetMs}
 }
 
 // newSpeakerLabeler numbers clusters by first appearance. A single cluster
@@ -172,6 +189,13 @@ func defaultSpeakerLabel(origin string, rank, count int) string {
 // lookup returns the speaker at ms, or the closest turn within reach when the
 // point falls just outside a cluster. Empty means unknown.
 func (l *speakerLabeler) lookup(ms int64) (label, id string) {
+	if l == nil {
+		return "", ""
+	}
+	return l.lookupAbs(ms + l.offsetMs)
+}
+
+func (l *speakerLabeler) lookupAbs(ms int64) (label, id string) {
 	if l == nil || len(l.turns) == 0 {
 		return "", ""
 	}
@@ -212,6 +236,8 @@ func (l *speakerLabeler) speakerAt(start, end int64) (label, id string) {
 	if end < start {
 		end = start
 	}
+	start += l.offsetMs
+	end += l.offsetMs
 	var best *labeledTurn
 	var bestOverlap int64
 	for i := range l.turns {
@@ -228,7 +254,7 @@ func (l *speakerLabeler) speakerAt(start, end int64) (label, id string) {
 	if best != nil {
 		return best.Label, best.ID
 	}
-	return l.lookup((start + end) / 2)
+	return l.lookupAbs((start + end) / 2)
 }
 
 func min64(a, b int64) int64 {

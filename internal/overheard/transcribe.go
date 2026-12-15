@@ -42,10 +42,57 @@ var sherpaCmd = func(ctx context.Context, m modelSet, wav string, threads int) *
 // grouped by pauses and terminal punctuation. When labeler is non-nil,
 // segments also break at speaker changes.
 func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int, labeler *speakerLabeler) ([]segment, error) {
+	return transcribeTrackWithLimit(ctx, m, wav, threads, labeler, 0)
+}
+
+// transcribeTrackChunks splits one track into bounded chunks, decodes them
+// one at a time under a memory cap and returns segments on the track's
+// timeline. Chunking bounds both model memory and the input length the
+// acoustic model can represent.
+func transcribeTrackChunks(ctx context.Context, m modelSet, wav string, threads int, labeler *speakerLabeler, limit, chunkMs int64, progress func(done, total int)) ([]segment, error) {
+	dir, err := os.MkdirTemp(filepath.Dir(wav), "chunks-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	chunks, err := splitWAVChunks(wav, dir, chunkMs)
+	if err != nil {
+		return nil, err
+	}
+	var all []segment
+	for i, ch := range chunks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if progress != nil {
+			progress(i, len(chunks))
+		}
+		lbl := labeler.shifted(ch.StartMs)
+		segs, err := transcribeTrackWithLimit(ctx, m, ch.Wav, threads, lbl, limit)
+		_ = os.Remove(ch.Wav)
+		if err != nil {
+			return nil, fmt.Errorf("chunk %d/%d (%d-%d ms): %w", i+1, len(chunks), ch.StartMs, ch.EndMs, err)
+		}
+		for j := range segs {
+			segs[j].StartMs += ch.StartMs
+			segs[j].EndMs += ch.StartMs
+		}
+		all = append(all, segs...)
+	}
+	if progress != nil {
+		progress(len(chunks), len(chunks))
+	}
+	return all, nil
+}
+
+func transcribeTrackWithLimit(ctx context.Context, m modelSet, wav string, threads int, labeler *speakerLabeler, limit int64) ([]segment, error) {
 	if threads <= 0 {
 		threads = modelThreads
 	}
 	cmd := sherpaCmd(ctx, m, wav, threads)
+	if err := wrapWithLimit(cmd, limit); err != nil {
+		return nil, err
+	}
 
 	// sherpa-onnx writes the JSON result to stdout and its config and timing
 	// chatter to stderr. Keep the streams apart: merging them into one pipe
@@ -54,7 +101,7 @@ func transcribeTrack(ctx context.Context, m modelSet, wav string, threads int, l
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := runMonitored(ctx, cmd, limit); err != nil {
 		return nil, withCommandOutput(fmt.Errorf("sherpa-onnx: %w", err), stderr.String())
 	}
 

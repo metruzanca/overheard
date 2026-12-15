@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -77,8 +78,27 @@ that wrapper to a shorter name for convenience:
 		newModelsCommand(opts),
 		newGUICommand(opts),
 		newVersionCommand(),
+		newExecLimitedCommand(),
 	)
 	return root
+}
+
+// newExecLimitedCommand is the private helper the decoder wrapper invokes. It
+// sets rlimits and execs the real program, keeping the same PID.
+func newExecLimitedCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:                "__exec-limited <bytes> <program> [args...]",
+		Hidden:             true,
+		DisableFlagParsing: true,
+		Args:               cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			limit, err := strconv.ParseUint(args[0], 10, 64)
+			if err != nil {
+				return fmt.Errorf("invalid memory limit: %w", err)
+			}
+			return execLimited(args[1], args[2:], limit)
+		},
+	}
 }
 
 func newListCommand(opts *cliOptions) *cobra.Command {
