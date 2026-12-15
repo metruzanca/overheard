@@ -204,6 +204,38 @@ func TestRenderTranscriptMarkupEscapes(t *testing.T) {
 	}
 }
 
+func TestRenderTranscriptMarkupGroupsConsecutiveSpeaker(t *testing.T) {
+	tf := transcriptFile{
+		Segments: []segment{
+			{Origin: originMic, Speaker: "Me", SpeakerID: "mic:0", StartMs: 0, Text: "Hello."},
+			{Origin: originMic, Speaker: "Me", SpeakerID: "mic:0", StartMs: 2000, Text: "How are you?"},
+			{Origin: originSystem, Speaker: "Them", SpeakerID: "system:0", StartMs: 4000, Text: "Fine."},
+			{Origin: originMic, Speaker: "Me", SpeakerID: "mic:0", StartMs: 6000, Text: "Bye."},
+		},
+	}
+	got := renderTranscriptMarkup(tf)
+	if strings.Count(got, "<b>Me</b>") != 2 {
+		t.Errorf("consecutive Me segments should share one heading:\n%s", got)
+	}
+	if strings.Count(got, "<b>Them</b>") != 1 {
+		t.Errorf("Them heading count:\n%s", got)
+	}
+	if !strings.Contains(got, "Hello. How are you?") {
+		t.Errorf("consecutive text was not joined:\n%s", got)
+	}
+	if strings.Contains(got, "0:02") {
+		t.Errorf("continuation timestamp should be hidden in the viewer:\n%s", got)
+	}
+	if !strings.Contains(got, "0:06") {
+		t.Errorf("new turn timestamp missing:\n%s", got)
+	}
+
+	saved := renderMarkdown(tf)
+	if !strings.Contains(saved, "**Me** 0:02") || !strings.Contains(saved, "**Them** 0:04") {
+		t.Errorf("saved transcript.md rendering changed:\n%s", saved)
+	}
+}
+
 func TestFormatClock(t *testing.T) {
 	cases := map[int64]string{0: "0:00", 61_000: "1:01", 3_600_000: "1:00:00", 3_661_000: "1:01:01"}
 	for ms, want := range cases {

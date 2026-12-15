@@ -216,7 +216,8 @@ func devicesFor(parts []partMeta) []string {
 
 // renderTranscriptMarkup turns the transcript into Pango markup for the
 // session viewer. Only the conversation is shown; devices and model stay in
-// the JSON.
+// the JSON. Consecutive segments from the same speaker share one heading so
+// long turns read as a paragraph instead of repeating the name and time.
 func renderTranscriptMarkup(t transcriptFile) string {
 	var b strings.Builder
 	for _, w := range t.Warnings {
@@ -226,9 +227,31 @@ func renderTranscriptMarkup(t transcriptFile) string {
 		b.WriteString("<span alpha=\"60%\">No speech was recognized.</span>\n")
 		return b.String()
 	}
-	for _, seg := range t.Segments {
+	for i := 0; i < len(t.Segments); {
+		first := t.Segments[i]
+		key := transcriptSpeakerKey(first)
+		var texts []string
+		if text := strings.TrimSpace(first.Text); text != "" {
+			texts = append(texts, text)
+		}
+		j := i + 1
+		for j < len(t.Segments) && transcriptSpeakerKey(t.Segments[j]) == key {
+			if text := strings.TrimSpace(t.Segments[j].Text); text != "" {
+				texts = append(texts, text)
+			}
+			j++
+		}
 		fmt.Fprintf(&b, "<b>%s</b> <span alpha=\"55%%\">%s</span>\n%s\n\n",
-			html.EscapeString(seg.Speaker), formatClock(seg.StartMs), html.EscapeString(seg.Text))
+			html.EscapeString(first.Speaker), formatClock(first.StartMs),
+			html.EscapeString(strings.Join(texts, " ")))
+		i = j
 	}
 	return b.String()
+}
+
+func transcriptSpeakerKey(seg segment) string {
+	if seg.SpeakerID != "" {
+		return seg.SpeakerID
+	}
+	return seg.Origin + "\x00" + seg.Speaker
 }

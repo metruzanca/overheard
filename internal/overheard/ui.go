@@ -53,6 +53,8 @@ type ui struct {
 	retry         *gtk.Button
 	summarize     *gtk.Button
 	delete        *gtk.Button
+	actionsMenu   *gtk.MenuButton
+	actionsPop    *gtk.Popover
 	speakerBox    *gtk.Box
 	speakerScroll *gtk.ScrolledWindow
 
@@ -411,11 +413,23 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	detail.SetMarginEnd(18)
 	detail.SetHexpand(true)
 
+	header := gtk.NewBox(gtk.OrientationHorizontalValue, 6)
 	u.title = gtk.NewLabel("Select a session")
 	u.title.AddCssClass("title-4")
 	u.title.SetXalign(0)
+	u.title.SetHexpand(true)
 	u.title.SetEllipsize(pango.EllipsizeEndValue)
-	detail.Append(&u.title.Widget)
+	header.Append(&u.title.Widget)
+
+	u.actionsMenu = gtk.NewMenuButton()
+	u.actionsMenu.SetIconName("view-more-symbolic")
+	u.actionsMenu.SetTooltipText("Session actions")
+	u.actionsMenu.AddCssClass("flat")
+	u.actionsMenu.SetHalign(gtk.AlignEndValue)
+	u.actionsMenu.SetValign(gtk.AlignCenterValue)
+	u.actionsMenu.SetVisible(false)
+	header.Append(&u.actionsMenu.Widget)
+	detail.Append(&header.Widget)
 
 	u.modelLabel = gtk.NewLabel("")
 	u.modelLabel.AddCssClass("caption")
@@ -476,11 +490,20 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	detail.Append(&detailSwitch.Widget)
 	detail.Append(&u.detailStack.Widget)
 
-	actions := gtk.NewBox(gtk.OrientationHorizontalValue, 8)
+	actions := gtk.NewBox(gtk.OrientationVerticalValue, 2)
+	actions.SetMarginTop(6)
+	actions.SetMarginBottom(6)
+	actions.SetMarginStart(6)
+	actions.SetMarginEnd(6)
 	u.reveal = gtk.NewButtonWithLabel("Open folder")
+	u.reveal.AddCssClass("flat")
+	u.reveal.SetHalign(gtk.AlignFillValue)
 	u.reveal.SetVisible(false)
 	var onReveal func(gtk.Button)
 	onReveal = func(gtk.Button) {
+		if u.actionsPop != nil {
+			u.actionsPop.Popdown()
+		}
 		if u.selected != nil {
 			_ = exec.Command("gio", "open", u.selected.Dir).Start()
 		}
@@ -490,10 +513,14 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	actions.Append(&u.reveal.Widget)
 
 	u.retry = gtk.NewButtonWithLabel("Transcribe")
-	u.retry.AddCssClass("suggested-action")
+	u.retry.AddCssClass("flat")
+	u.retry.SetHalign(gtk.AlignFillValue)
 	u.retry.SetVisible(false)
 	var onRetry func(gtk.Button)
 	onRetry = func(gtk.Button) {
+		if u.actionsPop != nil {
+			u.actionsPop.Popdown()
+		}
 		if u.selected != nil {
 			u.promptRetranscribe()
 		}
@@ -503,9 +530,14 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	actions.Append(&u.retry.Widget)
 
 	u.summarize = gtk.NewButtonWithLabel("Summarize")
+	u.summarize.AddCssClass("flat")
+	u.summarize.SetHalign(gtk.AlignFillValue)
 	u.summarize.SetVisible(false)
 	var onSummarize func(gtk.Button)
 	onSummarize = func(gtk.Button) {
+		if u.actionsPop != nil {
+			u.actionsPop.Popdown()
+		}
 		if u.selected != nil {
 			u.promptSummarize()
 		}
@@ -516,10 +548,14 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 
 	u.delete = gtk.NewButtonWithLabel("Delete")
 	u.delete.AddCssClass("destructive-action")
+	u.delete.SetHalign(gtk.AlignFillValue)
 	u.delete.SetVisible(false)
 	u.delete.SetTooltipText("Delete this session")
 	var onDelete func(gtk.Button)
 	onDelete = func(gtk.Button) {
+		if u.actionsPop != nil {
+			u.actionsPop.Popdown()
+		}
 		if u.selected != nil {
 			u.confirmDelete(*u.selected)
 		}
@@ -528,7 +564,9 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	u.delete.ConnectClicked(&onDelete)
 	actions.Append(&u.delete.Widget)
 
-	detail.Append(&actions.Widget)
+	u.actionsPop = gtk.NewPopover()
+	u.actionsPop.SetChild(&actions.Widget)
+	u.actionsMenu.SetPopover(u.actionsPop)
 
 	box.Append(&detail.Widget)
 	return box
@@ -1782,6 +1820,7 @@ func (u *ui) selectRow(index int) {
 func (u *ui) showDetail(s sessionSummary) {
 	u.title.SetLabel(s.StartedAt.Format("2006-01-02 15:04"))
 	u.modelLabel.SetLabel(sessionModelLabel(s.Model))
+	u.actionsMenu.SetVisible(true)
 	u.reveal.SetVisible(true)
 	u.retry.SetVisible(s.HasAudio)
 	u.retry.SetSensitive(true)
