@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1872,36 +1873,47 @@ func (u *ui) showDetail(s sessionSummary) {
 	summaryKey := s.Dir + "\x00" + summaryBody
 	if u.renderedSummary != summaryKey {
 		u.renderedSummary = summaryKey
-		u.summaryBuf.SetText(summaryBody, -1)
+		u.summaryBuf.SetText("", 0)
+		var iter gtk.TextIter
+		u.summaryBuf.GetEndIter(&iter)
+		u.summaryBuf.InsertMarkup(&iter, summaryBody, -1)
 	}
 }
 
-// summaryPaneBody renders what the Summary page shows for one session.
+// summaryPaneBody renders what the Summary page shows for one session as
+// Pango markup, with the model's Markdown formatted for reading.
 func (u *ui) summaryPaneBody(dir string) string {
 	sf, err := readSummary(dir)
 	if err != nil {
-		return "No summary yet.\n\nChoose Summarize to make one from this transcript."
+		return `<span alpha="60%">No summary yet.
+
+Choose Summarize to make one from this transcript.</span>`
 	}
 	var b strings.Builder
 	if sf.Error != "" {
-		b.WriteString("Summary failed: ")
-		b.WriteString(sf.Error)
-		b.WriteString("\n\nFix the endpoint in Settings, then use Summarize to try again.")
+		b.WriteString(`<span foreground="#c01c28">Summary failed: `)
+		b.WriteString(html.EscapeString(sf.Error))
+		b.WriteString(`</span>
+
+Fix the endpoint in Settings, then use Summarize to try again.`)
 		return b.String()
 	}
 	name := sf.TemplateName
 	if name == "" {
 		name = sf.Template
 	}
-	fmt.Fprintf(&b, "%s · %s · %s\n", name, sf.Model, sf.CreatedAt.Local().Format("2006-01-02 15:04"))
+	fmt.Fprintf(&b, `<span alpha="60%%">%s · %s · %s</span>`+"\n",
+		html.EscapeString(name),
+		html.EscapeString(sf.Model),
+		sf.CreatedAt.Local().Format("2006-01-02 15:04"))
 	if summaryStale(dir, sf) {
-		b.WriteString("\nThis summary was made from an earlier transcript. Use Summarize to refresh it.\n")
+		b.WriteString(`<span foreground="#9a6700">` + "\n" + `This summary was made from an earlier transcript. Use Summarize to refresh it.` + `</span>` + "\n")
 	}
 	for _, w := range sf.Warnings {
-		fmt.Fprintf(&b, "\n%s\n", w)
+		b.WriteString("\n" + `<span foreground="#9a6700">` + html.EscapeString(w) + `</span>` + "\n")
 	}
 	b.WriteString("\n")
-	b.WriteString(strings.TrimSpace(sf.Text))
+	b.WriteString(renderSummaryMarkup(sf.Text))
 	b.WriteString("\n")
 	return b.String()
 }
