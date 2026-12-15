@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -90,10 +91,12 @@ type part struct {
 	Bytes      int64
 	DurationMs int64
 
-	cmd  *exec.Cmd
-	log  *partLog
-	done chan struct{}
-	err  error
+	cmd      *exec.Cmd
+	enc      *exec.Cmd
+	stopping atomic.Bool
+	log      *partLog
+	done     chan struct{}
+	err      error
 }
 
 func (p *part) durationMs() int64 {
@@ -123,6 +126,9 @@ type recorder struct {
 	// newPartCmd builds the capture process for a device. It is a field so
 	// tests can substitute a short-lived process for parec.
 	newPartCmd func(ctx context.Context, dev audioDevice) *exec.Cmd
+	// newEncoderCmd builds the streaming encoder that turns parec's raw PCM
+	// into an Ogg Opus part. It is a field for tests.
+	newEncoderCmd func(ctx context.Context, out string) *exec.Cmd
 	// resolve returns the devices to capture. The App points it at the saved
 	// device settings so a change rotates a part on the next poll.
 	resolve func(ctx context.Context) (mic, system audioDevice, err error)
@@ -145,12 +151,13 @@ type recorder struct {
 
 func newRecorder(s *session) *recorder {
 	return &recorder{
-		session:    s,
-		started:    time.Now(),
-		current:    make(map[string]*part),
-		stopped:    make(chan struct{}),
-		newPartCmd: parecCommand,
-		resolve:    resolveDefaults,
+		session:       s,
+		started:       time.Now(),
+		current:       make(map[string]*part),
+		stopped:       make(chan struct{}),
+		newPartCmd:    parecCommand,
+		newEncoderCmd: ffmpegPartCommand,
+		resolve:       resolveDefaults,
 	}
 }
 
@@ -210,51 +217,102 @@ func parecCommand(ctx context.Context, dev audioDevice) *exec.Cmd {
 	return cmd
 }
 
+// ffmpegPartCommand builds the encoder that receives parec's raw PCM on stdin
+// and writes a streamable Ogg Opus part. Small pages and flushed packets keep
+// the audio recoverable if the process dies mid-recording.
+func ffmpegPartCommand(ctx context.Context, out string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "s16le", "-ar", fmt.Sprint(sampleRate), "-ac", fmt.Sprint(channels), "-i", "pipe:0",
+		"-c:a", "libopus", "-b:a", "96k", "-application", "audio",
+		"-page_duration", "1000000", "-flush_packets", "1",
+		"-f", "ogg", out,
+	)
+	configureChild(cmd)
+	cmd.Cancel = func() error { return signalChild(cmd, syscall.SIGTERM) }
+	cmd.WaitDelay = 3 * time.Second
+	return cmd
+}
+
 func (r *recorder) startPart(origin string, dev audioDevice) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	n := len(r.parts)
-	file := filepath.Join(r.session.Dir, "parts", fmt.Sprintf("%03d-%s.pcm", n, origin))
+	file := filepath.Join(r.session.Dir, "parts", fmt.Sprintf("%03d-%s.ogg", n, origin))
+	startMs := time.Since(r.started).Milliseconds()
 	p := &part{
 		Index:   n,
 		Origin:  origin,
 		Device:  dev,
-		StartMs: time.Since(r.started).Milliseconds(),
+		StartMs: startMs,
 		File:    file,
 		log:     &partLog{origin: origin},
 		done:    make(chan struct{}),
 	}
 
-	f, err := os.Create(file)
-	if err != nil {
-		return fmt.Errorf("create part file: %w", err)
-	}
 	// parec speaks to the Pulse compatibility layer, where monitor sources
 	// actually exist.
 	ctx := r.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := r.newPartCmd(ctx, dev)
-	cmd.Stdout = f
-	cmd.Stderr = p.log
-	if err := cmd.Start(); err != nil {
-		f.Close()
+	src := r.newPartCmd(ctx, dev)
+	pipe, err := src.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("connect recorder for %s: %w", origin, err)
+	}
+	src.Stderr = p.log
+	configureChild(src)
+	if err := src.Start(); err != nil {
 		return fmt.Errorf("start recorder for %s: %w", origin, err)
 	}
-	p.cmd = cmd
+
+	enc := r.newEncoderCmd(ctx, file)
+	enc.Stdin = pipe
+	enc.Stderr = p.log
+	joinChildGroup(enc, src.Process.Pid)
+	if err := enc.Start(); err != nil {
+		_ = signalChild(src, syscall.SIGTERM)
+		_ = src.Wait()
+		return fmt.Errorf("start encoder for %s: %w", origin, err)
+	}
+	p.cmd = src
+	p.enc = enc
 	r.parts = append(r.parts, p)
 	r.current[origin] = p
 
+	if r.session != nil {
+		r.session.upsertPart(partMeta{
+			Index:   p.Index,
+			Origin:  p.Origin,
+			Device:  p.Device.Name,
+			StartMs: p.StartMs,
+			File:    filepath.Base(p.File),
+		})
+	}
+
 	go func() {
-		waitErr := cmd.Wait()
-		f.Close()
+		encErr := enc.Wait()
+		if encErr != nil && !p.stopping.Load() {
+			// If the encoder died, stop parec so it cannot keep writing into
+			// a dead pipe or hold the part open.
+			_ = signalChild(src, syscall.SIGTERM)
+		}
+		srcErr := src.Wait()
 		if info, statErr := os.Stat(file); statErr == nil {
 			p.Bytes = info.Size()
 		}
-		p.DurationMs = p.durationMs()
-		if waitErr != nil {
+		p.DurationMs = oggDurationMs(file)
+		if p.DurationMs == 0 && strings.HasSuffix(file, ".pcm") {
+			p.DurationMs = p.durationMs()
+		}
+
+		waitErr := encErr
+		if waitErr == nil && srcErr != nil && !p.stopping.Load() {
+			waitErr = srcErr
+		}
+		if waitErr != nil && !p.stopping.Load() {
 			if tail := p.log.Last(); tail != "" {
 				p.err = fmt.Errorf("%w: %s", waitErr, tail)
 			} else {
@@ -266,6 +324,16 @@ func (r *recorder) startPart(origin string, dev audioDevice) error {
 			if r.onFault != nil {
 				r.onFault(origin, fmt.Errorf("recorder for %s stopped: %w", origin, p.err))
 			}
+		}
+		if r.session != nil {
+			r.session.upsertPart(partMeta{
+				Index:      p.Index,
+				Origin:     p.Origin,
+				Device:     p.Device.Name,
+				StartMs:    p.StartMs,
+				DurationMs: p.DurationMs,
+				File:       filepath.Base(p.File),
+			})
 		}
 	}()
 	return nil
@@ -342,7 +410,10 @@ func (r *recorder) stopPart(p *part) {
 		return
 	default:
 	}
-	_ = signalChild(p.cmd, syscall.SIGTERM)
+	p.stopping.Store(true)
+	// Stop parec first. Its pipe then reaches EOF and the encoder writes the
+	// final Ogg page before exiting. If it hangs, kill the whole group.
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-p.done:
 	case <-time.After(stopTimeout):

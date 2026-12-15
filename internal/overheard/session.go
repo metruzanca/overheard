@@ -48,6 +48,7 @@ type partMeta struct {
 	Device     string `json:"device"`
 	StartMs    int64  `json:"start_ms"`
 	DurationMs int64  `json:"duration_ms"`
+	File       string `json:"file,omitempty"`
 }
 
 type sessionManifest struct {
@@ -218,17 +219,43 @@ func (s *session) setParts(parts []*part) {
 			Device:     p.Device.Name,
 			StartMs:    p.StartMs,
 			DurationMs: p.DurationMs,
+			File:       filepath.Base(p.File),
 		})
 	}
 	s.Manifest.Parts = metas
+	s.updateDurationLocked()
+	_ = s.saveLocked()
+}
+
+// upsertPart records one part as soon as it starts and updates it when it
+// stops. The manifest is saved continuously so a crash leaves enough metadata
+// to assemble the audio that already reached disk.
+func (s *session) upsertPart(meta partMeta) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	replaced := false
+	for i := range s.Manifest.Parts {
+		if s.Manifest.Parts[i].Index == meta.Index {
+			s.Manifest.Parts[i] = meta
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.Manifest.Parts = append(s.Manifest.Parts, meta)
+	}
+	s.updateDurationLocked()
+	_ = s.saveLocked()
+}
+
+func (s *session) updateDurationLocked() {
 	var end int64
-	for _, p := range metas {
+	for _, p := range s.Manifest.Parts {
 		if p.StartMs+p.DurationMs > end {
 			end = p.StartMs + p.DurationMs
 		}
 	}
 	s.Manifest.DurationMs = end
-	_ = s.saveLocked()
 }
 
 func (s *session) setTrack(origin, filename string) {

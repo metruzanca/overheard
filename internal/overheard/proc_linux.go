@@ -18,6 +18,18 @@ func configureChild(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
 }
 
+// joinChildGroup places cmd in the process group led by pgid. The encoder in a
+// capture part shares parec's group, so a stop or crash kills the whole
+// pipeline together.
+func joinChildGroup(cmd *exec.Cmd, pgid int) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
+	cmd.SysProcAttr.Pgid = pgid
+	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+}
+
 // signalChild sends sig to the recorder's whole process group so no helper it
 // spawned outlives the stop.
 func signalChild(cmd *exec.Cmd, sig syscall.Signal) error {

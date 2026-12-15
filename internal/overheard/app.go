@@ -441,6 +441,58 @@ func (a *App) retryWith(dir string, spec modelSpec, language string) error {
 	return nil
 }
 
+// recoverInterrupted salvages recordings left behind by a crash. Their Ogg
+// parts are already on disk and the manifest was saved as each part started,
+// so assembling the tracks is enough to turn them into pending sessions that
+// can be played and transcribed. It does not transcribe.
+func (a *App) recoverInterrupted() {
+	a.mu.Lock()
+	if a.rec != nil || a.busy {
+		a.mu.Unlock()
+		return
+	}
+	a.busy = true
+	a.message = "Recovering audio"
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.busy = false
+		a.message = ""
+		a.mu.Unlock()
+	}()
+
+	entries, err := os.ReadDir(a.sessionsDir)
+	if err != nil {
+		return
+	}
+	reduceEcho := !a.settingsSnapshot().DisableEchoReduction
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(a.sessionsDir, e.Name())
+		s, err := openSession(dir)
+		if err != nil || s.Manifest.Status != statusRecording || recordingAlive(dir) {
+			continue
+		}
+		if fileExists(trackPath(dir, originMic)) || fileExists(trackPath(dir, originSystem)) {
+			continue
+		}
+		parts := partsFromManifest(s)
+		if len(parts) == 0 {
+			s.setStatus(statusInterrupted, "recording was interrupted")
+			continue
+		}
+		logf("recovering interrupted session %s", s.Manifest.ID)
+		if err := finalizeAudio(a.ctx, s, parts, reduceEcho, nil); err != nil {
+			logf("recover %s: %v", s.Manifest.ID, err)
+			continue
+		}
+		s.setStatus(statusPending, "")
+		logf("recovered audio for %s", s.Manifest.ID)
+	}
+}
+
 func (a *App) recover(s *session, setup decodeSetup) error {
 	return a.recoverSession(a.ctx, s, setup, a.reportProgress)
 }
@@ -466,17 +518,30 @@ func partsFromManifest(s *session) []*part {
 	s.mu.Unlock()
 	var out []*part
 	for _, meta := range metas {
-		file := filepath.Join(dir, "parts", fmt.Sprintf("%03d-%s.pcm", meta.Index, meta.Origin))
+		name := meta.File
+		if name == "" {
+			// Older manifests omitted the filename. Prefer the legacy raw
+			// part if it exists, then the streamed Ogg part.
+			name = fmt.Sprintf("%03d-%s.pcm", meta.Index, meta.Origin)
+			if _, err := os.Stat(filepath.Join(dir, "parts", name)); err != nil {
+				name = fmt.Sprintf("%03d-%s.ogg", meta.Index, meta.Origin)
+			}
+		}
+		file := filepath.Join(dir, "parts", name)
 		info, err := os.Stat(file)
-		if err != nil {
+		if err != nil || info.Size() == 0 {
 			continue
+		}
+		duration := meta.DurationMs
+		if duration == 0 && strings.HasSuffix(file, ".ogg") {
+			duration = oggDurationMs(file)
 		}
 		p := &part{
 			Index:      meta.Index,
 			Origin:     meta.Origin,
 			Device:     audioDevice{Name: meta.Device, Sink: strings.HasSuffix(meta.Device, ".monitor")},
 			StartMs:    meta.StartMs,
-			DurationMs: meta.DurationMs,
+			DurationMs: duration,
 			File:       file,
 			Bytes:      info.Size(),
 			done:       make(chan struct{}),

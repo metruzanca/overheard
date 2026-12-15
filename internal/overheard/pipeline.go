@@ -41,12 +41,8 @@ func finalizeAudio(ctx context.Context, s *session, parts []*part, reduceEcho bo
 		if len(po) == 0 {
 			continue
 		}
-		wav := filepath.Join(workDir(s.Dir), origin+".wav")
-		if _, err := writeTimeline(po, wav); err != nil {
+		if _, err := assembleTrack(po, trackPath(s.Dir, origin)); err != nil {
 			return failSession(s, fmt.Errorf("assemble %s track: %w", origin, err))
-		}
-		if err := encodeOpus(wav, trackPath(s.Dir, origin)); err != nil {
-			return failSession(s, fmt.Errorf("encode %s track: %w", origin, err))
 		}
 		s.setTrack(origin, origin+".opus")
 		archived++

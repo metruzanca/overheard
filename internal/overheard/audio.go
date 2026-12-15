@@ -1,7 +1,7 @@
 package overheard
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -14,27 +14,79 @@ import (
 
 const bytesPerMs = sampleRate * channels * bytesPerSample / 1000
 
-// writeTimeline concatenates the parts of one origin onto a single 48 kHz
-// stereo timeline, filling gaps with silence. parts must be ordered by start.
-func writeTimeline(parts []*part, out string) (int64, error) {
+// oggDurationMs returns the duration of an Ogg Opus file. It walks the page
+// headers and trusts only complete pages, so a part cut off by a crash still
+// reports the audio that made it to disk.
+func oggDurationMs(path string) int64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0
+	}
+	size := info.Size()
+	var pos int64
+	var granule, preskip uint64
+	first := true
+	for {
+		var hdr [27]byte
+		if _, err := io.ReadFull(f, hdr[:]); err != nil {
+			break
+		}
+		pos += 27
+		if string(hdr[0:4]) != "OggS" {
+			break
+		}
+		nseg := int(hdr[26])
+		lacing := make([]byte, nseg)
+		if _, err := io.ReadFull(f, lacing); err != nil {
+			break
+		}
+		pos += int64(nseg)
+		var body int64
+		for _, n := range lacing {
+			body += int64(n)
+		}
+		if pos+body > size {
+			break
+		}
+		if first {
+			buf := make([]byte, body)
+			if _, err := io.ReadFull(f, buf); err != nil {
+				break
+			}
+			if len(buf) >= 12 && string(buf[:8]) == "OpusHead" {
+				preskip = uint64(binary.LittleEndian.Uint16(buf[10:12]))
+			}
+			first = false
+		} else if _, err := f.Seek(pos+body, io.SeekStart); err != nil {
+			break
+		}
+		pos += body
+		if g := int64(binary.LittleEndian.Uint64(hdr[6:14])); g >= 0 {
+			granule = uint64(g)
+		}
+	}
+	if granule <= preskip {
+		return 0
+	}
+	return int64((granule - preskip) * 1000 / sampleRate)
+}
+
+// writeTrack concatenates the parts of one origin onto a single 48 kHz stereo
+// timeline, filling gaps with silence. It writes raw PCM to w. Parts already
+// in the raw PCM format are copied directly; encoded parts are decoded through
+// decodePart.
+func writeTrack(parts []*part, w io.Writer, decodePart func(*part, io.Writer) (int64, error)) (int64, error) {
 	if len(parts) == 0 {
 		return 0, fmt.Errorf("no parts to assemble")
 	}
 	sorted := make([]*part, len(parts))
 	copy(sorted, parts)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].StartMs < sorted[j].StartMs })
-
-	f, err := os.Create(out)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-
-	w := bufio.NewWriterSize(f, 1<<20)
-	// Placeholder header, patched once the real length is known.
-	if _, err := w.Write(make([]byte, 44)); err != nil {
-		return 0, err
-	}
 
 	silence := make([]byte, 64*bytesPerMs)
 	writeSilence := func(n int64) error {
@@ -62,52 +114,94 @@ func writeTimeline(parts []*part, out string) (int64, error) {
 		}
 		written = start
 
-		in, err := os.Open(p.File)
-		if err != nil {
-			return 0, fmt.Errorf("open part %s: %w", p.File, err)
+		var n int64
+		var err error
+		if strings.HasSuffix(p.File, ".pcm") {
+			var in *os.File
+			in, err = os.Open(p.File)
+			if err != nil {
+				return 0, fmt.Errorf("open part %s: %w", p.File, err)
+			}
+			n, err = io.Copy(w, in)
+			in.Close()
+		} else if decodePart != nil {
+			n, err = decodePart(p, w)
+		} else {
+			err = fmt.Errorf("no decoder for part %s", p.File)
 		}
-		n, err := io.Copy(w, in)
-		in.Close()
 		if err != nil {
 			return 0, err
 		}
 		written += n
 	}
-
-	if err := w.Flush(); err != nil {
-		return 0, err
-	}
-	dataSize := written
-	if err := writeWAVHeader(f, dataSize); err != nil {
-		return 0, err
-	}
-	if err := f.Sync(); err != nil {
-		return 0, err
-	}
-	return dataSize / bytesPerMs, nil
+	return written / bytesPerMs, nil
 }
 
-func writeWAVHeader(f io.WriteSeeker, dataSize int64) error {
-	var hdr [44]byte
-	copy(hdr[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(hdr[4:8], uint32(36+dataSize))
-	copy(hdr[8:12], "WAVE")
-	copy(hdr[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(hdr[16:20], 16)
-	binary.LittleEndian.PutUint16(hdr[20:22], 1) // PCM
-	binary.LittleEndian.PutUint16(hdr[22:24], channels)
-	binary.LittleEndian.PutUint32(hdr[24:28], sampleRate)
-	binary.LittleEndian.PutUint32(hdr[28:32], sampleRate*channels*bytesPerSample)
-	binary.LittleEndian.PutUint16(hdr[32:34], channels*bytesPerSample)
-	binary.LittleEndian.PutUint16(hdr[34:36], bytesPerSample*8)
-	copy(hdr[36:40], "data")
-	binary.LittleEndian.PutUint32(hdr[40:44], uint32(dataSize))
-	_, err := f.Seek(0, io.SeekStart)
+// decodePartFFmpeg decodes an Ogg Opus part to raw 48 kHz stereo PCM. A part
+// cut off by a crash may decode partially and then report an error; the audio
+// decoded before that point is kept.
+func decodePartFFmpeg(p *part, w io.Writer) (int64, error) {
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error",
+		"-i", p.File,
+		"-f", "s16le", "-ar", fmt.Sprint(sampleRate), "-ac", fmt.Sprint(channels), "pipe:1",
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = f.Write(hdr[:])
-	return err
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	n, copyErr := io.Copy(w, stdout)
+	waitErr := cmd.Wait()
+	if copyErr != nil {
+		return n, copyErr
+	}
+	if waitErr != nil {
+		if n == 0 {
+			return 0, withCommandOutput(fmt.Errorf("decode part %s: %w", p.File, waitErr), stderr.String())
+		}
+		logf("part %s was truncated; kept %d ms of audio: %v", filepath.Base(p.File), n/bytesPerMs, waitErr)
+	}
+	return n, nil
+}
+
+// assembleTrack streams the parts of one origin through ffmpeg into an Ogg
+// Opus track. It never materializes the whole timeline in memory or as a
+// temporary WAV.
+func assembleTrack(parts []*part, out string) (int64, error) {
+	if len(parts) == 0 {
+		return 0, fmt.Errorf("no parts to assemble")
+	}
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "s16le", "-ar", fmt.Sprint(sampleRate), "-ac", fmt.Sprint(channels), "-i", "pipe:0",
+		"-c:a", "libopus", "-b:a", "64k", "-ar", fmt.Sprint(sampleRate), "-ac", fmt.Sprint(channels), out,
+	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return 0, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	durationMs, err := writeTrack(parts, stdin, decodePartFFmpeg)
+	if err != nil {
+		stdin.Close()
+		_ = cmd.Wait()
+		return 0, err
+	}
+	if err := stdin.Close(); err != nil {
+		_ = cmd.Wait()
+		return 0, err
+	}
+	if err := cmd.Wait(); err != nil {
+		return 0, withCommandOutput(fmt.Errorf("encode track: %w", err), stderr.String())
+	}
+	return durationMs, nil
 }
 
 func requireTool(name string) error {

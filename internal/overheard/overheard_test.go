@@ -59,7 +59,92 @@ func TestMergeSegmentsLabelsAndOrder(t *testing.T) {
 	}
 }
 
-func TestWriteTimelinePadsGaps(t *testing.T) {
+func oggPage(granule int64, body []byte) []byte {
+	hdr := make([]byte, 27)
+	copy(hdr[0:4], "OggS")
+	binary.LittleEndian.PutUint64(hdr[6:14], uint64(granule))
+	hdr[26] = 1
+	if len(body) > 255 {
+		panic("test page body too large")
+	}
+	page := append(hdr, byte(len(body)))
+	return append(page, body...)
+}
+
+func opusHead(preskip uint16) []byte {
+	body := make([]byte, 19)
+	copy(body[0:8], "OpusHead")
+	body[8] = 1
+	body[9] = 2
+	binary.LittleEndian.PutUint16(body[10:12], preskip)
+	return body
+}
+
+func TestOggDurationTrustsCompletePages(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "part.ogg")
+	// 48 kHz Opus with 312 samples of preskip. One second of audio plus a
+	// truncated trailing page that a crash could leave behind.
+	data := append(oggPage(0, opusHead(312)), oggPage(48000+312, make([]byte, 100))...)
+	truncated := oggPage(2*48000+312, make([]byte, 100))
+	data = append(data, truncated[:len(truncated)-10]...)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := oggDurationMs(path); got != 1000 {
+		t.Errorf("duration = %d ms, want 1000", got)
+	}
+}
+
+func TestSessionPersistsPartsBeforeStop(t *testing.T) {
+	root := t.TempDir()
+	s, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := partMeta{Index: 0, Origin: originMic, Device: "mic.one", StartMs: 0, File: "000-mic.ogg"}
+	s.upsertPart(meta)
+	meta.DurationMs = 1500
+	s.upsertPart(meta)
+
+	reopened, err := openSession(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.Manifest.Parts) != 1 {
+		t.Fatalf("parts = %+v", reopened.Manifest.Parts)
+	}
+	got := reopened.Manifest.Parts[0]
+	if got.File != "000-mic.ogg" || got.DurationMs != 1500 || got.Origin != originMic {
+		t.Errorf("part = %+v", got)
+	}
+	if reopened.Manifest.DurationMs != 1500 {
+		t.Errorf("session duration = %d", reopened.Manifest.DurationMs)
+	}
+}
+
+func TestPartsFromManifestProbesOggDuration(t *testing.T) {
+	root := t.TempDir()
+	s, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "000-mic.ogg"
+	data := append(oggPage(0, opusHead(0)), oggPage(48000, make([]byte, 100))...)
+	if err := os.WriteFile(filepath.Join(s.Dir, "parts", name), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.upsertPart(partMeta{Index: 0, Origin: originMic, Device: "mic.one", File: name})
+	parts := partsFromManifest(s)
+	if len(parts) != 1 {
+		t.Fatalf("parts = %+v", parts)
+	}
+	if parts[0].DurationMs != 1000 {
+		t.Errorf("duration = %d ms, want 1000", parts[0].DurationMs)
+	}
+}
+
+func TestWriteTrackPadsGaps(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.pcm")
 	b := filepath.Join(dir, "b.pcm")
@@ -69,39 +154,30 @@ func TestWriteTimelinePadsGaps(t *testing.T) {
 	if err := os.WriteFile(b, bytes.Repeat([]byte{2}, bytesPerMs*100), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out := filepath.Join(dir, "out.wav")
 	parts := []*part{
 		{File: b, StartMs: 300},
 		{File: a, StartMs: 0},
 	}
-	duration, err := writeTimeline(parts, out)
+	var out bytes.Buffer
+	duration, err := writeTrack(parts, &out, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if duration != 400 {
 		t.Errorf("duration = %d ms, want 400", duration)
 	}
-	data, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(data) != 44+400*bytesPerMs {
-		t.Fatalf("file size = %d, want %d", len(data), 44+400*bytesPerMs)
-	}
-	if got := binary.LittleEndian.Uint32(data[24:28]); got != sampleRate {
-		t.Errorf("sample rate = %d", got)
-	}
-	if got := binary.LittleEndian.Uint32(data[40:44]); got != uint32(400*bytesPerMs) {
-		t.Errorf("data size = %d", got)
+	data := out.Bytes()
+	if len(data) != 400*bytesPerMs {
+		t.Fatalf("size = %d, want %d", len(data), 400*bytesPerMs)
 	}
 	// 100 ms of audio, 200 ms of silence, 100 ms of audio.
-	if data[44] != 1 {
-		t.Errorf("first sample = %d, want 1", data[44])
+	if data[0] != 1 {
+		t.Errorf("first sample = %d, want 1", data[0])
 	}
-	if data[44+150*bytesPerMs] != 0 {
+	if data[150*bytesPerMs] != 0 {
 		t.Errorf("gap is not silent")
 	}
-	if data[44+350*bytesPerMs] != 2 {
+	if data[350*bytesPerMs] != 2 {
 		t.Errorf("last part missing")
 	}
 }

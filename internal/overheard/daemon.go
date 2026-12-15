@@ -31,6 +31,7 @@ func (a *App) RunDaemon() {
 			log.Fatal(err)
 		}
 	}
+	go a.recoverInterrupted()
 
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {

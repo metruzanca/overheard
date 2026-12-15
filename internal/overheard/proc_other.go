@@ -13,6 +13,10 @@ import (
 
 func configureChild(cmd *exec.Cmd) {}
 
+func joinChildGroup(cmd *exec.Cmd, pgid int) {
+	configureChild(cmd)
+}
+
 func signalChild(cmd *exec.Cmd, sig syscall.Signal) error {
 	return cmd.Process.Signal(sig)
 }

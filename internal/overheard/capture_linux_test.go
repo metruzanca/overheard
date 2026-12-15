@@ -60,6 +60,9 @@ func TestStopPartKillsProcessGroup(t *testing.T) {
 		cmd.Cancel = func() error { return signalChild(cmd, syscall.SIGTERM) }
 		return cmd
 	}
+	r.newEncoderCmd = func(ctx context.Context, out string) *exec.Cmd {
+		return exec.CommandContext(ctx, "sh", "-c", `cat > "$1"`, "sh", out)
+	}
 	if err := r.startPart("mic", audioDevice{Name: "fake"}); err != nil {
 		t.Fatal(err)
 	}
