@@ -37,22 +37,23 @@ type ui struct {
 	progress     *gtk.ProgressBar
 	progressText *gtk.Label
 
-	stack       *adw.ViewStack
-	list        *gtk.ListBox
-	rows        []sessionSummary
-	title       *gtk.Label
-	buffer      *gtk.TextBuffer
-	detailStack *gtk.Stack
-	summaryBuf  *gtk.TextBuffer
-	modelLabel  *gtk.Label
-	mediaSlot   *gtk.Box
-	controls    *gtk.MediaControls
-	media       *gtk.MediaFile
-	reveal      *gtk.Button
-	retry       *gtk.Button
-	summarize   *gtk.Button
-	delete      *gtk.Button
-	speakerBox  *gtk.Box
+	stack         *adw.ViewStack
+	list          *gtk.ListBox
+	rows          []sessionSummary
+	title         *gtk.Label
+	buffer        *gtk.TextBuffer
+	detailStack   *gtk.Stack
+	summaryBuf    *gtk.TextBuffer
+	modelLabel    *gtk.Label
+	mediaSlot     *gtk.Box
+	controls      *gtk.MediaControls
+	media         *gtk.MediaFile
+	reveal        *gtk.Button
+	retry         *gtk.Button
+	summarize     *gtk.Button
+	delete        *gtk.Button
+	speakerBox    *gtk.Box
+	speakerScroll *gtk.ScrolledWindow
 
 	micRow      *adw.ComboRow
 	systemRow   *adw.ComboRow
@@ -422,10 +423,17 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	detail.Append(&u.modelLabel.Widget)
 
 	// Detected speakers are shown as chips so a name can be edited without
-	// leaving the transcript.
+	// leaving the transcript. The horizontal scroll keeps a long row from
+	// widening the window past the screen.
 	u.speakerBox = gtk.NewBox(gtk.OrientationHorizontalValue, 6)
 	u.speakerBox.SetVisible(false)
-	detail.Append(&u.speakerBox.Widget)
+	u.speakerScroll = gtk.NewScrolledWindow()
+	u.speakerScroll.SetPolicy(gtk.PolicyAutomaticValue, gtk.PolicyNeverValue)
+	u.speakerScroll.SetPropagateNaturalWidth(false)
+	u.speakerScroll.SetPropagateNaturalHeight(false)
+	u.speakerScroll.SetChild(&u.speakerBox.Widget)
+	u.speakerScroll.SetVisible(false)
+	detail.Append(&u.speakerScroll.Widget)
 
 	// The media controls are built for the first playable session and then
 	// reused. Switching pages releases their stream.
@@ -1994,6 +2002,7 @@ func (u *ui) renderSpeakerChips(dir string, tf *transcriptFile) {
 	u.speakerKeep = nil
 	if tf == nil || len(tf.Speakers) == 0 {
 		u.speakerBox.SetVisible(false)
+		u.speakerScroll.SetVisible(false)
 		return
 	}
 	for _, sp := range tf.Speakers {
@@ -2009,6 +2018,7 @@ func (u *ui) renderSpeakerChips(dir string, tf *transcriptFile) {
 		u.speakerChips = append(u.speakerChips, btn)
 	}
 	u.speakerBox.SetVisible(true)
+	u.speakerScroll.SetVisible(true)
 }
 
 func (u *ui) renameSpeakerDialog(dir string, sp speakerInfo) {
