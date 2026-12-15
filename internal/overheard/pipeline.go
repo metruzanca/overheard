@@ -230,14 +230,28 @@ func transcribeSession(ctx context.Context, s *session, setup decodeSetup, progr
 	return nil
 }
 
-// transcriptSpeakerNames keeps per-session speaker renames only while
-// diarization is on. Re-transcribing with speaker identification off must drop
-// old identified speakers instead of carrying their names into origin labels.
+// transcriptSpeakerNames keeps per-session speaker renames. Re-transcribing
+// with speaker identification off drops names from an identified transcript,
+// but keeps renames of the plain Me and Them origin labels so they remain
+// editable when the feature is off.
 func transcriptSpeakerNames(s *session, setup decodeSetup) map[string]string {
-	if setup.Diarizer == nil {
+	if setup.Diarizer != nil {
+		return speakerLabels(s.Dir)
+	}
+	t, err := readTranscript(filepath.Join(s.Dir, "transcript.json"))
+	if err != nil || t.Diarized {
 		return nil
 	}
-	return speakerLabels(s.Dir)
+	names := make(map[string]string, len(t.Speakers))
+	for _, sp := range t.Speakers {
+		if sp.ID == originMic+":0" || sp.ID == originSystem+":0" {
+			names[sp.ID] = sp.Label
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return names
 }
 
 // completeSpeakers gives a track a default identity when diarization was off

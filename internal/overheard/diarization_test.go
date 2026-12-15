@@ -270,20 +270,33 @@ func TestSpeakerIdentificationFeatureFlagDisablesFeature(t *testing.T) {
 }
 
 func TestTranscriptSpeakerNamesDropWhenDiarizationOff(t *testing.T) {
-	dir := t.TempDir()
-	if err := writeTranscript(dir, transcriptFile{
+	diarizedDir := t.TempDir()
+	if err := writeTranscript(diarizedDir, transcriptFile{
 		Schema:   transcriptSchema,
+		Diarized: true,
 		Speakers: []speakerInfo{{ID: "mic:0", Origin: originMic, Label: "Bob"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s := &session{Dir: dir}
+	s := &session{Dir: diarizedDir}
 	if got := transcriptSpeakerNames(s, decodeSetup{}); got != nil {
-		t.Errorf("names should be dropped without a diarizer: %+v", got)
+		t.Errorf("identified names should be dropped without a diarizer: %+v", got)
 	}
 	got := transcriptSpeakerNames(s, decodeSetup{Diarizer: &diarizationSet{}})
 	if got["mic:0"] != "Bob" {
 		t.Errorf("names should survive with a diarizer: %+v", got)
+	}
+
+	plainDir := t.TempDir()
+	if err := writeTranscript(plainDir, transcriptFile{
+		Schema:   transcriptSchema,
+		Speakers: []speakerInfo{{ID: "mic:0", Origin: originMic, Label: "Alice"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plain := &session{Dir: plainDir}
+	if got := transcriptSpeakerNames(plain, decodeSetup{}); got["mic:0"] != "Alice" {
+		t.Errorf("rename of Me should survive without a diarizer: %+v", got)
 	}
 }
 
