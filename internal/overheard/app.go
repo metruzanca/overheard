@@ -122,7 +122,7 @@ func (a *App) resolveTargets(ctx context.Context) (mic, system audioDevice, err 
 func (a *App) decodeSetupFor(m modelSet, progress progressFunc) decodeSetup {
 	cfg := a.settingsSnapshot()
 	setup := decodeSetup{Model: m, EchoReduction: !cfg.DisableEchoReduction}
-	if !cfg.Diarize {
+	if !cfg.diarizationEnabled() {
 		return setup
 	}
 	d, err := a.ensureDiarizationFor(progress)
@@ -149,6 +149,9 @@ func (a *App) setEchoReduction(enabled bool) error {
 // downloads. progress is the session-level value, so the pack fills the bar
 // up to five percent before transcription starts.
 func (a *App) ensureDiarizationFor(progress progressFunc) (diarizationSet, error) {
+	if !speakerIdentificationEnabled {
+		return diarizationSet{}, fmt.Errorf("speaker identification is disabled")
+	}
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
 	return ensureDiarization(a.ctx, a.modelsDir, func(done, total int64) {
@@ -212,7 +215,7 @@ func (a *App) Status() Status {
 		System:          a.system,
 		Model:           model,
 		Tray:            a.trayUp.Load(),
-		Diarize:         a.cfg.Diarize,
+		Diarize:         a.cfg.diarizationEnabled(),
 		SummaryTemplate: a.cfg.SummaryTemplate,
 		SummaryReady:    a.cfg.SummaryBaseURL != "" && a.cfg.SummaryModel != "",
 		SummaryKeySet:   a.summaryKeySet,
@@ -281,7 +284,7 @@ func (a *App) start() {
 	}
 	s.setModel(m.Spec.ID)
 	s.setSummaryTemplate(a.settingsSnapshot().SummaryTemplate)
-	if a.settingsSnapshot().Diarize && !speakerDiarization.ready(a.modelsDir) {
+	if a.settingsSnapshot().diarizationEnabled() && !speakerDiarization.ready(a.modelsDir) {
 		a.startDiarizationDownload()
 	}
 

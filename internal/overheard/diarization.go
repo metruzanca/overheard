@@ -11,6 +11,12 @@ import (
 	"strings"
 )
 
+// speakerIdentificationEnabled is the global feature flag for speaker
+// diarization. It is off while the clustering over-identifies speakers.
+// Turning it back on restores the Settings switch, CLI flags and pipeline
+// step without touching the rest of the code.
+const speakerIdentificationEnabled = false
+
 // Speaker diarization runs after Stop on each 16 kHz mono track. It answers
 // "who spoke when" with cluster names that are local to one track; the labels
 // shown to a person are built from those clusters in diarization.go.

@@ -200,7 +200,9 @@ func newRecordCommand(opts *cliOptions) *cobra.Command {
 				return err
 			}
 			if diarize || noDiarize {
-				app.applyDiarizeFlag(diarize)
+				if err := app.applyDiarizeFlag(diarize); err != nil {
+					return err
+				}
 			}
 			if noSummary {
 				app.applySummaryTemplateFlag("")
@@ -242,7 +244,9 @@ func newTranscribeCommand(opts *cliOptions) *cobra.Command {
 				return err
 			}
 			if diarize || noDiarize {
-				app.applyDiarizeFlag(diarize)
+				if err := app.applyDiarizeFlag(diarize); err != nil {
+					return err
+				}
 			}
 			return app.Transcribe(dir)
 		},
@@ -323,11 +327,13 @@ func newModelsCommand(opts *cliOptions) *cobra.Command {
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.ID, m.Languages, modelSizeLabel(m.Size), installed)
 			}
-			installed := "no"
-			if speakerDiarization.ready(opts.modelsDir) {
-				installed = "yes"
+			if speakerIdentificationEnabled {
+				installed := "no"
+				if speakerDiarization.ready(opts.modelsDir) {
+					installed = "yes"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", "speaker-diarization", "any", modelSizeLabel(speakerDiarization.size()), installed)
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", "speaker-diarization", "any", modelSizeLabel(speakerDiarization.size()), installed)
 			return w.Flush()
 		},
 	}

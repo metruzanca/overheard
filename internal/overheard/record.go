@@ -121,7 +121,7 @@ func (a *App) checkTools() error {
 	if err := checkPipelineTools(); err != nil {
 		return err
 	}
-	if a.settingsSnapshot().Diarize {
+	if a.settingsSnapshot().diarizationEnabled() {
 		if _, err := exec.LookPath(diarizationTool); err != nil {
 			return fmt.Errorf("%s is not on PATH; run inside the project nix shell", diarizationTool)
 		}

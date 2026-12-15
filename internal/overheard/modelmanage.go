@@ -82,10 +82,14 @@ func (a *App) applyModelFlags(id, language string) error {
 }
 
 // applyDiarizeFlag applies a CLI override without persisting it.
-func (a *App) applyDiarizeFlag(enabled bool) {
+func (a *App) applyDiarizeFlag(enabled bool) error {
+	if enabled && !speakerIdentificationEnabled {
+		return fmt.Errorf("speaker identification is disabled")
+	}
 	a.mu.Lock()
 	a.cfg.Diarize = enabled
 	a.mu.Unlock()
+	return nil
 }
 
 // ensureModelFor serialises downloads so a background download and a Start
@@ -181,6 +185,9 @@ func (a *App) downloadState() modelDownloadState {
 // setDiarization stores the switch. Turning it on starts the model pack
 // download; turning it off cancels an in-flight pack download.
 func (a *App) setDiarization(enabled bool) error {
+	if enabled && !speakerIdentificationEnabled {
+		return fmt.Errorf("speaker identification is disabled")
+	}
 	a.mu.Lock()
 	a.cfg.Diarize = enabled
 	cfg := a.cfg
@@ -214,6 +221,9 @@ func (a *App) cancelDiarizationDownload() {
 }
 
 func (a *App) startDiarizationDownload() {
+	if !speakerIdentificationEnabled {
+		return
+	}
 	if speakerDiarization.ready(a.modelsDir) {
 		a.cancelDiarizationDownload()
 		return
@@ -280,7 +290,7 @@ func (a *App) modelsView() modelsView {
 		Language: cfg.Language,
 		Download: a.downloadState(),
 		Diarization: diarizationView{
-			Enabled:   cfg.Diarize,
+			Enabled:   cfg.diarizationEnabled(),
 			Installed: speakerDiarization.ready(a.modelsDir),
 			Size:      speakerDiarization.size(),
 			Download:  a.diarizationDownloadState(),

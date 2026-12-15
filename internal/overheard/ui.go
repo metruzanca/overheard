@@ -582,6 +582,9 @@ func (u *ui) buildSettingsPage() *gtk.Widget {
 	u.diarizeRow.ConnectNotify(&onDiarize)
 	u.keep = append(u.keep, &onDiarize)
 	u.speakerGroup.Add(&u.diarizeRow.Widget)
+	if !speakerIdentificationEnabled {
+		u.speakerGroup.SetVisible(false)
+	}
 	page.Add(u.speakerGroup)
 
 	u.summaryGroup = adw.NewPreferencesGroup()

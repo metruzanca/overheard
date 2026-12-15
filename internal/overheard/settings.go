@@ -24,6 +24,12 @@ type settings struct {
 	SummaryTemplates []summaryTemplate `json:"summary_templates,omitempty"`
 }
 
+// diarizationEnabled reports whether speaker identification should run. The
+// saved setting is ignored while the global feature flag is off.
+func (s settings) diarizationEnabled() bool {
+	return speakerIdentificationEnabled && s.Diarize
+}
+
 func settingsPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {

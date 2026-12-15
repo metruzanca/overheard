@@ -33,7 +33,7 @@ Reduce microphone echo is on by default. It subtracts the system track from the 
 
 Transcription models live on the same page. Each card shows a description, an accuracy and speed guide, its languages, and the size on disk or to download. Parakeet is English only; Whisper Base and Whisper Small cover about 99 languages with automatic detection; SenseVoice covers Chinese, English, Japanese, Korean and Cantonese. Downloading a model does not switch to it; select a downloaded card to make it active. Multilingual models also expose a language picker, with automatic detection as the default.
 
-Speaker identification is a switch on the same page. It is off by default; turning it on downloads a 45 MB model pack in the background. Recording and transcription keep working while it downloads, and a failed download leaves the transcript in place with a note. Sessions transcribed before the switch was on keep their old labels until you re-transcribe them.
+Speaker identification is temporarily disabled while its clustering is improved. Existing transcripts keep their labels, but re-transcribing with the feature off, including in builds where it is globally disabled, replaces identified speakers with the plain Me and Them origin labels.
 
 Meeting summaries are optional and off until you add an endpoint. Enter any OpenAI-compatible base URL, a chat model and an API key in Settings; a local server such as Ollama or llama.cpp works without a key. The transcript text is sent to that endpoint when you ask for a summary; audio never is. The key is stored as `secrets.json` in Overheard's config folder with owner-only permissions (inside the Flatpak sandbox that folder lives under `~/.var/app/io.github.metruzanca.Overheard`) and Settings keeps it prefilled in a password field so you can change it. The fields save as you type; clear the endpoint and model to turn summaries off.
 
@@ -105,16 +105,16 @@ recording only; `record --no-summary` skips the saved one.
 - Parts stream from `parec` through ffmpeg into Ogg Opus files on disk while recording, and each part is recorded in `session.json` as soon as it starts. A crash leaves playable audio; the daemon assembles interrupted sessions into archived tracks at the next start without transcribing them.
 - At Stop, ffmpeg assembles the parts with silence gaps directly into the Opus archives and playback mix. With echo reduction on, it also runs an adaptive filter on the microphone using the system track as the reference, both for the mix and for recognition.
 - Recognition uses a 16 kHz mono copy split into bounded chunks at quiet points. Each chunk runs in its own sherpa-onnx process under a memory cap derived from RAM, the model size and the chunk duration, with a parent watchdog and rlimits enforcing the cap. Tokens are grouped into segments at pauses and sentence boundaries, chunk timestamps are offset onto the track timeline, and both tracks are merged by timestamp.
-- With speaker identification on, sherpa-onnx diarizes each track before decoding. Segments break where the speaker changes, and labels default to Me or Them when a track has one voice.
+- Speaker identification is behind a global feature flag, currently off. When enabled, sherpa-onnx diarizes each track before decoding, segments break where the speaker changes, and labels default to Me or Them when a track has one voice. With the flag off, re-transcription drops old identified speakers and their renames.
 - A summary is one `POST <base>/chat/completions` request with the template as the system message and the transcript as the user message. The daemon makes the request and writes `summary.json` and `summary.md` beside the transcript.
 
 ## Known limits
 
 - The default model is English only. Choose a Whisper or SenseVoice model in Settings for other languages.
-- Speaker identification clusters each track on its own. The same person on the microphone and in the system audio gets two labels, and overlapping voices are split as best the model can.
+- Speaker identification is disabled for now because it tends to over-identify speakers. The feature flag is in `internal/overheard/diarization.go`.
 - Echo reduction removes linear bleed, not clipping. If the microphone gain clips, lower it at the source; the recording cannot recover the lost peaks.
 - Use headphones where possible. Echo reduction makes speaker use less painful, but it is not a substitute for a clean microphone.
-- Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time. Speaker identification adds roughly a tenth to a third of the audio duration per track.
+- Recognition is CPU only for now. Expect a few minutes for a long meeting, not real time.
 - Summaries depend on the transcript and the model you choose. Treat them as a draft; the transcript stays the source of truth. Transcripts longer than 150,000 characters are truncated, and the summary says where.
 - A summary keeps the endpoint and model that made it, so changing the model later does not rewrite old summaries. Re-transcribe and summarize again for a fresh one.
 - Recognition chunk length and memory cap scale with available RAM and model size. Set `OVERHEARD_ASR_MEMORY_MB` to override the cap for one run.

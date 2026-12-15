@@ -241,6 +241,52 @@ func TestLoadSessionsReportsDiarized(t *testing.T) {
 	}
 }
 
+func TestSpeakerIdentificationFeatureFlagDisablesFeature(t *testing.T) {
+	if speakerIdentificationEnabled {
+		t.Skip("feature flag is on")
+	}
+	if (settings{Diarize: true}).diarizationEnabled() {
+		t.Error("saved setting should be ignored while the feature flag is off")
+	}
+	a := New(t.TempDir(), t.TempDir())
+	a.mu.Lock()
+	a.cfg.Diarize = true
+	a.mu.Unlock()
+	if st := a.Status(); st.Diarize {
+		t.Error("status should report diarization off")
+	}
+	if err := a.setDiarization(true); err == nil {
+		t.Error("turning diarization on should be refused")
+	}
+	if err := a.applyDiarizeFlag(true); err == nil {
+		t.Error("--diarize should be refused")
+	}
+	if setup := a.decodeSetupFor(modelSet{}, nil); setup.Diarizer != nil || setup.DiarizeWarning != "" {
+		t.Errorf("decode setup should skip diarization: %+v", setup)
+	}
+	if view := a.modelsView(); view.Diarization.Enabled {
+		t.Error("models view should report diarization off")
+	}
+}
+
+func TestTranscriptSpeakerNamesDropWhenDiarizationOff(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeTranscript(dir, transcriptFile{
+		Schema:   transcriptSchema,
+		Speakers: []speakerInfo{{ID: "mic:0", Origin: originMic, Label: "Bob"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &session{Dir: dir}
+	if got := transcriptSpeakerNames(s, decodeSetup{}); got != nil {
+		t.Errorf("names should be dropped without a diarizer: %+v", got)
+	}
+	got := transcriptSpeakerNames(s, decodeSetup{Diarizer: &diarizationSet{}})
+	if got["mic:0"] != "Bob" {
+		t.Errorf("names should survive with a diarizer: %+v", got)
+	}
+}
+
 func TestCompleteSpeakersAddsOriginDefaults(t *testing.T) {
 	byOrigin := map[string][]segment{
 		originMic:    {{Text: "one"}},
