@@ -187,7 +187,10 @@ func (x *sniItem) Activate(_ int32, _ int32) *dbus.Error {
 	return nil
 }
 
-func (x *sniItem) SecondaryActivate(_ int32, _ int32) *dbus.Error { return nil }
+func (x *sniItem) SecondaryActivate(_ int32, _ int32) *dbus.Error {
+	x.tray.onShow()
+	return nil
+}
 
 func (x *sniItem) ContextMenu(_ int32, _ int32) *dbus.Error { return nil }
 

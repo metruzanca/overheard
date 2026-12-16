@@ -59,7 +59,7 @@ func (a *App) RunDaemon() {
 	tr := &trayRunner{
 		app:    a,
 		quit:   quit,
-		onShow: launchUI,
+		onShow: showUI,
 		onToggle: func() {
 			go a.toggle()
 		},
@@ -174,13 +174,50 @@ func trayTicker(t *tray, a *App, quit <-chan struct{}) {
 	}
 }
 
-// launchUI starts the GTK process. If one is already running, its
-// GApplication activation brings the window forward and the new process exits.
-func launchUI() {
-	cmd := exec.Command(uiBinaryPath())
-	if err := cmd.Start(); err != nil {
-		logf("launch ui: %v", err)
+// showUI brings an existing GTK window forward over the GApplication D-Bus
+// interface, or starts one when the app is not running.
+func showUI() {
+	if activateUI() {
+		return
 	}
+	launchUI()
+}
+
+func activateUI() bool {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	var has bool
+	if err := conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, appID).Store(&has); err != nil || !has {
+		return false
+	}
+	call := conn.Object(appID, applicationObjectPath(appID)).Call(
+		"org.freedesktop.Application.Activate", 0, map[string]dbus.Variant{})
+	if call.Err != nil {
+		logf("tray: activate existing window: %v", call.Err)
+		return false
+	}
+	logf("tray: activated existing window")
+	return true
+}
+
+// launchUI starts the GTK process and reaps it so the daemon does not collect
+// zombies. Failures are logged instead of disappearing into a detached child.
+func launchUI() {
+	path := uiBinaryPath()
+	logf("tray: launching %s", path)
+	cmd := exec.Command(path)
+	if err := cmd.Start(); err != nil {
+		logf("tray: launch ui: %v", err)
+		return
+	}
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			logf("tray: ui process exited: %v", err)
+		}
+	}()
 }
 
 func uiBinaryPath() string {

@@ -236,6 +236,12 @@ func TestRenderTranscriptMarkupGroupsConsecutiveSpeaker(t *testing.T) {
 	}
 }
 
+func TestApplicationObjectPath(t *testing.T) {
+	if got := applicationObjectPath("io.github.metruzanca.Overheard"); got != "/io/github/metruzanca/Overheard" {
+		t.Errorf("path = %q", got)
+	}
+}
+
 func TestFormatClock(t *testing.T) {
 	cases := map[int64]string{0: "0:00", 61_000: "1:01", 3_600_000: "1:00:00", 3_661_000: "1:01:01"}
 	for ms, want := range cases {

@@ -75,33 +75,62 @@ for _ in $(seq 1 20); do
   sleep 0.1
 done
 
-# Detach the daemon so the tray survives closing the window or this terminal.
 if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
     --method org.freedesktop.DBus.NameHasOwner io.github.metruzanca.Overheard.Daemon 2>/dev/null | grep -q true; then
   echo "mise dev: another Overheard daemon is running; quit it to use this build" >&2
+  exit 1
 fi
-setsid "$bin/overheardd" >"$PWD/.dev/overheardd.log" 2>&1 &
-for _ in $(seq 1 50); do
+
+dev_ui_pids() {
+  for pid in $(pgrep -x overheard 2>/dev/null || true); do
+    [ "$(readlink -f "/proc/$pid/exe" 2>/dev/null)" = "$bin/overheard" ] && echo "$pid"
+  done
+}
+
+daemon_pid=
+ui_pid=
+cleanup() {
+  trap - EXIT INT TERM
+  if [ -n "$ui_pid" ]; then kill "$ui_pid" 2>/dev/null || true; fi
+  if [ -n "$daemon_pid" ]; then kill "$daemon_pid" 2>/dev/null || true; fi
+  wait 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+"$bin/overheardd" >"$PWD/.dev/overheardd.log" 2>&1 &
+daemon_pid=$!
+ready=
+for _ in $(seq 1 100); do
+  if ! kill -0 "$daemon_pid" 2>/dev/null; then
+    echo "mise dev: daemon exited before it was ready; see $PWD/.dev/overheardd.log" >&2
+    cat "$PWD/.dev/overheardd.log" >&2 || true
+    exit 1
+  fi
   if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
       --method org.freedesktop.DBus.NameHasOwner io.github.metruzanca.Overheard.Daemon 2>/dev/null | grep -q true; then
+    ready=1
     break
   fi
   sleep 0.1
 done
+if [ -z "$ready" ]; then
+  echo "mise dev: timed out waiting for the daemon" >&2
+  exit 1
+fi
 
-exec "$bin/overheard" "$@"
-'''
+"$bin/overheard" "$@" &
+ui_pid=$!
 
-[tasks.dev-stop]
-description = "Stop the local tray daemon started by mise dev"
-run = '''
-set -eu
-cd "$(git rev-parse --show-toplevel)"
-bin="$PWD/.dev/bin"
-for pid in $(pgrep -x overheardd 2>/dev/null || true); do
-  if [ "$(readlink -f "/proc/$pid/exe" 2>/dev/null)" = "$bin/overheardd" ]; then
-    kill "$pid" 2>/dev/null || true
-  fi
+# Stay attached while either process lives. Closing the window ends the UI, and
+# tray Show opens another; Quit closes the daemon, which then closes the UI.
+wait "$daemon_pid" || true
+wait "$ui_pid" 2>/dev/null || true
+ui_pid=
+for _ in $(seq 1 100); do
+  pids=$(dev_ui_pids || true)
+  [ -z "$pids" ] && break
+  sleep 0.1
 done
 '''
 
