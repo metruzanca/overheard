@@ -4,7 +4,12 @@ package overheard
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -79,7 +84,45 @@ func TestStopPartKillsProcessGroup(t *testing.T) {
 	default:
 		t.Fatal("part did not finish after stopPart")
 	}
-	if err := syscall.Kill(-pid, 0); err == nil {
-		t.Errorf("process group %d still alive after stopPart", pid)
+	deadline := time.Now().Add(time.Second)
+	for processGroupAlive(pid) {
+		if time.Now().After(deadline) {
+			t.Errorf("process group %d still alive after stopPart", pid)
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// processGroupAlive reports whether a live, non-zombie process still has pgid
+// as its process group. An orphan killed by the group signal can stay a zombie
+// briefly in CI, which is not an active process.
+func processGroupAlive(pgid int) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		rest := string(data)
+		if i := strings.LastIndexByte(rest, ')'); i >= 0 {
+			rest = rest[i+1:]
+		}
+		fields := strings.Fields(rest)
+		if len(fields) < 3 || fields[0] == "Z" {
+			continue
+		}
+		if fields[2] == fmt.Sprint(pgid) {
+			return true
+		}
+		_ = pid
+	}
+	return false
 }
