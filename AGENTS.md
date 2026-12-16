@@ -8,4 +8,4 @@
 - Architecture: README "How it works". Capture, parts and session status live in `internal/overheard/capture.go` and `session.go`.
 - Two processes: `overheardd` is the tray/recorder daemon built with `-tags daemon` and no GTK; `overheard` is the GTK window and CLI. They talk over D-Bus (`rpc.go`, `daemon.go`). Keep GTK imports out of the daemon build.
 - Design decisions for non-obvious choices get an ADR in `docs/adr/`. Filenames are `NNNN-slug.md`; when a number is taken, suffix the later file with `b` (`0011b-slug.md`).
-- Release process: `docs/releasing.md`. Publishing is triggered by pushing a `v*` tag.
+- Release process: `docs/releasing.md`. Publishing is triggered by pushing a `v*` tag. Always run a local build and full test pass (`mise run check`) before cutting a release.
