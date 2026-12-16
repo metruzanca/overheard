@@ -51,6 +51,14 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.8.0" date="2026-12-16">
+      <description>
+        <p>Recordings stream to disk as Ogg Opus parts and interrupted sessions recover after a crash.</p>
+        <p>Transcription runs in memory-capped chunks, keeping the desktop responsive on long meetings.</p>
+        <p>Name sessions when starting and rename them later; session actions live in an ellipsis menu.</p>
+        <p>Transcripts group consecutive speaker turns, summaries render Markdown, and long speaker rows scroll horizontally.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-13">
       <description>
         <p>Create meeting summaries with an OpenAI-compatible endpoint and your own key.</p>
