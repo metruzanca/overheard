@@ -21,7 +21,9 @@ jobs:
       - name: Install GTK4 and libadwaita
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev appstream
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev appstream dbus libglib2.0-bin
+      - name: Check shell syntax
+        run: scripts/check-shell.sh
       - name: Check formatting
         run: |
           go_files=$(git ls-files --cached --others --exclude-standard "*.go")
@@ -42,3 +44,8 @@ jobs:
         run: go vet -tags daemon ./...
       - name: Test (daemon)
         run: go test -tags daemon ./...
+      - name: Smoke D-Bus RPC
+        run: |
+          tmp=$(mktemp -d)
+          go build -tags daemon -o "$tmp/overheardd" .
+          dbus-run-session -- scripts/smoke-rpc.sh "$tmp/overheardd" "$tmp/daemon.log"

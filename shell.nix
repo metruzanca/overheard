@@ -22,6 +22,8 @@ pkgs.mkShell {
     pkgs.pipewire
     pkgs.pulseaudio
     pkgs.ffmpeg
+    # Extract and syntax-check mise task scripts during mise run check.
+    pkgs.python3
     # Local speech recognition (Parakeet via sherpa-onnx).
     pkgs.sherpa-onnx
   ];
