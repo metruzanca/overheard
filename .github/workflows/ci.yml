@@ -47,5 +47,12 @@ jobs:
       - name: Smoke D-Bus RPC
         run: |
           tmp=$(mktemp -d)
+          mkdir -p "$tmp/bin"
+          # The daemon checks that the audio tools exist at startup; the smoke
+          # test only exercises D-Bus, so stubs are enough outside the dev shell.
+          for tool in parec pactl ffmpeg sherpa-onnx-offline; do
+            printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/$tool"
+            chmod +x "$tmp/bin/$tool"
+          done
           go build -tags daemon -o "$tmp/overheardd" .
-          dbus-run-session -- scripts/smoke-rpc.sh "$tmp/overheardd" "$tmp/daemon.log"
+          PATH="$tmp/bin:$PATH" dbus-run-session -- scripts/smoke-rpc.sh "$tmp/overheardd" "$tmp/daemon.log"
