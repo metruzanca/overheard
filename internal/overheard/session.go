@@ -11,9 +11,22 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const transcriptSchema = 2
+
+const maxSessionNameRunes = 120
+
+// normalizeSessionName trims and collapses whitespace so a name stays one
+// line. An empty name clears the custom title and falls back to the date.
+func normalizeSessionName(name string) (string, error) {
+	name = strings.Join(strings.Fields(name), " ")
+	if utf8.RuneCountInString(name) > maxSessionNameRunes {
+		return "", fmt.Errorf("session name is longer than %d characters", maxSessionNameRunes)
+	}
+	return name, nil
+}
 
 const (
 	statusRecording    = "recording"
@@ -54,6 +67,7 @@ type partMeta struct {
 type sessionManifest struct {
 	Schema          int               `json:"schema"`
 	ID              string            `json:"id"`
+	Name            string            `json:"name,omitempty"`
 	StartedAt       time.Time         `json:"started_at"`
 	EndedAt         *time.Time        `json:"ended_at,omitempty"`
 	Status          string            `json:"status"`
@@ -186,6 +200,23 @@ func (s *session) setStatus(status, errMsg string) {
 	_ = s.saveLocked()
 }
 
+func (s *session) setName(name string) error {
+	clean, err := normalizeSessionName(name)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Manifest.Name = clean
+	return s.saveLocked()
+}
+
+func (s *session) name() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Manifest.Name
+}
+
 func (s *session) setModel(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -282,6 +313,7 @@ func (s *session) track(origin string) string {
 type sessionSummary struct {
 	Dir             string    `json:"dir"`
 	ID              string    `json:"id"`
+	Name            string    `json:"name,omitempty"`
 	StartedAt       time.Time `json:"started_at"`
 	DurationMs      int64     `json:"duration_ms"`
 	Status          string    `json:"status"`
@@ -305,7 +337,7 @@ func sameSummaries(a, b []sessionSummary) bool {
 	}
 	for i := range a {
 		x, y := a[i], b[i]
-		if x.Dir != y.Dir || x.ID != y.ID || x.Status != y.Status ||
+		if x.Dir != y.Dir || x.ID != y.ID || x.Name != y.Name || x.Status != y.Status ||
 			x.DurationMs != y.DurationMs || x.Snippet != y.Snippet ||
 			x.Model != y.Model || x.Error != y.Error ||
 			x.HasAudio != y.HasAudio || x.HasText != y.HasText ||
@@ -344,6 +376,7 @@ func loadSessions(root string) ([]sessionSummary, error) {
 		sum := sessionSummary{
 			Dir:        dir,
 			ID:         s.Manifest.ID,
+			Name:       s.Manifest.Name,
 			StartedAt:  s.Manifest.StartedAt,
 			DurationMs: s.Manifest.DurationMs,
 			Status:     s.Manifest.Status,

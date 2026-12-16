@@ -37,6 +37,15 @@ func (s *rpcServer) Start() *dbus.Error {
 	return nil
 }
 
+func (s *rpcServer) StartWithName(name string) *dbus.Error {
+	clean, err := normalizeSessionName(name)
+	if err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	go s.app.startNamed(clean)
+	return nil
+}
+
 func (s *rpcServer) Stop() *dbus.Error {
 	go s.app.stop()
 	return nil
@@ -138,6 +147,13 @@ func (s *rpcServer) SetEchoReduction(enabled bool) *dbus.Error {
 	return nil
 }
 
+func (s *rpcServer) RenameSession(dir, name string) *dbus.Error {
+	if err := s.app.renameSession(dir, name); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
 func (s *rpcServer) RenameSpeaker(dir, id, label string) *dbus.Error {
 	if err := s.app.renameSessionSpeaker(dir, id, label); err != nil {
 		return dbus.MakeFailedError(err)
@@ -233,6 +249,10 @@ func (c *rpcClient) Start() error {
 	return c.obj.Call(daemonIface+".Start", 0).Err
 }
 
+func (c *rpcClient) StartWithName(name string) error {
+	return c.obj.Call(daemonIface+".StartWithName", 0, name).Err
+}
+
 func (c *rpcClient) Stop() error {
 	return c.obj.Call(daemonIface+".Stop", 0).Err
 }
@@ -316,6 +336,10 @@ func (c *rpcClient) SetDiarization(enabled bool) error {
 
 func (c *rpcClient) SetEchoReduction(enabled bool) error {
 	return c.obj.Call(daemonIface+".SetEchoReduction", 0, enabled).Err
+}
+
+func (c *rpcClient) RenameSession(dir, name string) error {
+	return c.obj.Call(daemonIface+".RenameSession", 0, dir, name).Err
 }
 
 func (c *rpcClient) RenameSpeaker(dir, id, label string) error {

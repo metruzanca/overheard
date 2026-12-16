@@ -28,35 +28,37 @@ type ui struct {
 	quit        func()
 	win         *adw.ApplicationWindow
 
-	status       *gtk.Label
-	elapsed      *gtk.Label
-	micLabel     *gtk.Label
-	systemLabel  *gtk.Label
-	recordModel  *gtk.Label
-	trayHint     *gtk.Label
-	toggleButton *gtk.Button
-	progress     *gtk.ProgressBar
-	progressText *gtk.Label
+	status           *gtk.Label
+	elapsed          *gtk.Label
+	micLabel         *gtk.Label
+	systemLabel      *gtk.Label
+	recordModel      *gtk.Label
+	sessionNameEntry *gtk.Entry
+	trayHint         *gtk.Label
+	toggleButton     *gtk.Button
+	progress         *gtk.ProgressBar
+	progressText     *gtk.Label
 
-	stack         *adw.ViewStack
-	list          *gtk.ListBox
-	rows          []sessionSummary
-	title         *gtk.Label
-	buffer        *gtk.TextBuffer
-	detailStack   *gtk.Stack
-	summaryBuf    *gtk.TextBuffer
-	modelLabel    *gtk.Label
-	mediaSlot     *gtk.Box
-	controls      *gtk.MediaControls
-	media         *gtk.MediaFile
-	reveal        *gtk.Button
-	retry         *gtk.Button
-	summarize     *gtk.Button
-	delete        *gtk.Button
-	actionsMenu   *gtk.MenuButton
-	actionsPop    *gtk.Popover
-	speakerBox    *gtk.Box
-	speakerScroll *gtk.ScrolledWindow
+	stack            *adw.ViewStack
+	list             *gtk.ListBox
+	rows             []sessionSummary
+	title            *gtk.Label
+	buffer           *gtk.TextBuffer
+	detailStack      *gtk.Stack
+	summaryBuf       *gtk.TextBuffer
+	modelLabel       *gtk.Label
+	mediaSlot        *gtk.Box
+	controls         *gtk.MediaControls
+	media            *gtk.MediaFile
+	renameSessionBtn *gtk.Button
+	reveal           *gtk.Button
+	retry            *gtk.Button
+	summarize        *gtk.Button
+	delete           *gtk.Button
+	actionsMenu      *gtk.MenuButton
+	actionsPop       *gtk.Popover
+	speakerBox       *gtk.Box
+	speakerScroll    *gtk.ScrolledWindow
 
 	micRow      *adw.ComboRow
 	systemRow   *adw.ComboRow
@@ -320,6 +322,14 @@ func (u *ui) buildRecordPage() *gtk.Widget {
 	u.recordModel.AddCssClass("dim-label")
 	page.Append(&u.recordModel.Widget)
 
+	u.sessionNameEntry = gtk.NewEntry()
+	u.sessionNameEntry.SetPlaceholderText("Session name (optional)")
+	u.sessionNameEntry.SetMaxLength(maxSessionNameRunes)
+	u.sessionNameEntry.SetSizeRequest(280, -1)
+	u.sessionNameEntry.SetHalign(gtk.AlignCenterValue)
+	u.sessionNameEntry.SetTooltipText("Name this recording; shown in Sessions")
+	page.Append(&u.sessionNameEntry.Widget)
+
 	// The template chosen here is frozen into the session, so Stop can
 	// summarize without another click.
 	u.summaryRow = gtk.NewBox(gtk.OrientationHorizontalValue, 8)
@@ -352,13 +362,7 @@ func (u *ui) buildRecordPage() *gtk.Widget {
 	u.toggleButton.AddCssClass("pill")
 	u.toggleButton.SetSizeRequest(240, -1)
 	var onClicked func(gtk.Button)
-	onClicked = func(gtk.Button) {
-		go func() {
-			if err := u.client.Toggle(); err != nil {
-				u.idle(func() { u.showError(err.Error()) })
-			}
-		}()
-	}
+	onClicked = func(gtk.Button) { u.toggleRecording() }
 	u.keep = append(u.keep, &onClicked)
 	u.toggleButton.ConnectClicked(&onClicked)
 	page.Append(&u.toggleButton.Widget)
@@ -377,6 +381,31 @@ func (u *ui) buildRecordPage() *gtk.Widget {
 	clamp.SetMaximumSize(560)
 	clamp.SetChild(&page.Widget)
 	return &clamp.Widget
+}
+
+// toggleRecording starts a recording with the name typed on the Record page,
+// or stops the active one. It is shared by the button and Ctrl+R.
+func (u *ui) toggleRecording() {
+	if u.recording {
+		go func() {
+			if err := u.client.Toggle(); err != nil {
+				u.idle(func() { u.showError(err.Error()) })
+			}
+		}()
+		return
+	}
+	if u.busy {
+		return
+	}
+	name := ""
+	if u.sessionNameEntry != nil {
+		name = u.sessionNameEntry.GetText()
+	}
+	go func() {
+		if err := u.client.StartWithName(name); err != nil {
+			u.idle(func() { u.showError(err.Error()) })
+		}
+	}()
 }
 
 func (u *ui) buildSessionsPage() *gtk.Box {
@@ -495,6 +524,23 @@ func (u *ui) buildSessionsPage() *gtk.Box {
 	actions.SetMarginBottom(6)
 	actions.SetMarginStart(6)
 	actions.SetMarginEnd(6)
+	u.renameSessionBtn = gtk.NewButtonWithLabel("Rename session")
+	u.renameSessionBtn.AddCssClass("flat")
+	u.renameSessionBtn.SetHalign(gtk.AlignFillValue)
+	u.renameSessionBtn.SetVisible(false)
+	var onRenameSession func(gtk.Button)
+	onRenameSession = func(gtk.Button) {
+		if u.actionsPop != nil {
+			u.actionsPop.Popdown()
+		}
+		if u.selected != nil {
+			u.promptRenameSession(*u.selected)
+		}
+	}
+	u.keep = append(u.keep, &onRenameSession)
+	u.renameSessionBtn.ConnectClicked(&onRenameSession)
+	actions.Append(&u.renameSessionBtn.Widget)
+
 	u.reveal = gtk.NewButtonWithLabel("Open folder")
 	u.reveal.AddCssClass("flat")
 	u.reveal.SetHalign(gtk.AlignFillValue)
@@ -1489,6 +1535,7 @@ func (u *ui) tick() {
 // applyStatus mirrors the daemon state into the widgets. It runs on the main
 // loop, so it touches widgets directly.
 func (u *ui) applyStatus(st Status) {
+	wasRecording := u.recording
 	if st.Tray != u.trayAvailable {
 		u.trayAvailable = st.Tray
 		u.trayHint.SetVisible(!st.Tray)
@@ -1555,6 +1602,12 @@ func (u *ui) applyStatus(st Status) {
 		u.showError(st.Error)
 	}
 	u.lastError = st.Error
+	if u.sessionNameEntry != nil {
+		u.sessionNameEntry.SetSensitive(!st.Recording && !st.Busy)
+		if wasRecording && !st.Recording {
+			u.sessionNameEntry.SetText("")
+		}
+	}
 	if st.Mic.Name != "" {
 		u.setDeviceStatus(originMic, st.Mic)
 	}
@@ -1697,11 +1750,14 @@ func (u *ui) clearDetail() {
 	u.renderedSummary = ""
 	u.releaseMedia()
 	u.title.SetLabel("Select a session")
+	u.title.SetTooltipText("")
 	u.modelLabel.SetLabel("")
 	u.buffer.SetText("", -1)
 	if u.summaryBuf != nil {
 		u.summaryBuf.SetText("", -1)
 	}
+	u.actionsMenu.SetVisible(false)
+	u.renameSessionBtn.SetVisible(false)
 	u.retry.SetVisible(false)
 	u.summarize.SetVisible(false)
 	u.reveal.SetVisible(false)
@@ -1709,9 +1765,13 @@ func (u *ui) clearDetail() {
 }
 
 func (u *ui) confirmDelete(s sessionSummary) {
+	label := s.Name
+	if label == "" {
+		label = s.StartedAt.Format("2006-01-02 15:04")
+	}
 	dialog := adw.NewMessageDialog(&u.win.Window,
 		"Delete session?",
-		"The audio and transcript from "+s.StartedAt.Format("2006-01-02 15:04")+" will be removed. This cannot be undone.")
+		"The audio and transcript from "+label+" will be removed. This cannot be undone.")
 	dialog.AddResponse("cancel", "Cancel")
 	dialog.AddResponse("delete", "Delete")
 	dialog.SetResponseAppearance("delete", adw.ResponseDestructiveValue)
@@ -1752,10 +1812,16 @@ func (u *ui) buildRow(s sessionSummary) *gtk.ListBoxRow {
 	box.SetMarginEnd(10)
 
 	head := gtk.NewBox(gtk.OrientationHorizontalValue, 6)
-	when := gtk.NewLabel(s.StartedAt.Format("Mon 15:04"))
+	label := s.Name
+	if label == "" {
+		label = s.StartedAt.Format("Mon 15:04")
+	}
+	when := gtk.NewLabel(label)
 	when.AddCssClass("caption-heading")
 	when.SetXalign(0)
 	when.SetHexpand(true)
+	when.SetEllipsize(pango.EllipsizeEndValue)
+	when.SetTooltipText(s.StartedAt.Local().Format("2006-01-02 15:04"))
 	head.Append(&when.Widget)
 	state := gtk.NewLabel(statusLabel(s))
 	state.AddCssClass("caption")
@@ -1818,9 +1884,15 @@ func (u *ui) selectRow(index int) {
 // selection changes and when the list refreshes, so it must not disturb
 // playback or re-render the same text twice.
 func (u *ui) showDetail(s sessionSummary) {
-	u.title.SetLabel(s.StartedAt.Format("2006-01-02 15:04"))
+	sessionLabel := s.Name
+	if sessionLabel == "" {
+		sessionLabel = s.StartedAt.Format("2006-01-02 15:04")
+	}
+	u.title.SetLabel(sessionLabel)
+	u.title.SetTooltipText(s.StartedAt.Local().Format("2006-01-02 15:04"))
 	u.modelLabel.SetLabel(sessionModelLabel(s.Model))
 	u.actionsMenu.SetVisible(true)
+	u.renameSessionBtn.SetVisible(true)
 	u.reveal.SetVisible(true)
 	u.retry.SetVisible(s.HasAudio)
 	u.retry.SetSensitive(true)
@@ -2070,6 +2142,52 @@ func (u *ui) renderSpeakerChips(dir string, tf *transcriptFile) {
 	}
 	u.speakerBox.SetVisible(true)
 	u.speakerScroll.SetVisible(true)
+}
+
+func (u *ui) promptRenameSession(s sessionSummary) {
+	dialog := adw.NewMessageDialog(&u.win.Window,
+		"Rename session",
+		"Give this session a name. Leave it empty to use the date and time.")
+	entry := gtk.NewEntry()
+	entry.SetText(s.Name)
+	entry.SetPlaceholderText(s.StartedAt.Local().Format("2006-01-02 15:04"))
+	entry.SetMaxLength(maxSessionNameRunes)
+	entry.SetActivatesDefault(true)
+	dialog.SetExtraChild(&entry.Widget)
+	dialog.AddResponse("cancel", "Cancel")
+	dialog.AddResponse("rename", "Rename")
+	dialog.SetResponseAppearance("rename", adw.ResponseSuggestedValue)
+	dialog.SetDefaultResponse("rename")
+	dialog.SetCloseResponse("cancel")
+	dialog.SetModal(true)
+	dialog.SetTransientFor(&u.win.Window)
+
+	var onResponse func(adw.MessageDialog, string)
+	onResponse = func(_ adw.MessageDialog, id string) {
+		dialog.Close()
+		if id != "rename" {
+			return
+		}
+		name := entry.GetText()
+		go func() {
+			if err := u.client.RenameSession(s.Dir, name); err != nil {
+				u.idle(func() { u.showError(err.Error()) })
+				return
+			}
+			u.idle(func() {
+				u.renderedID = ""
+				u.renderedBody = ""
+				u.renderedSummary = ""
+				u.refreshSessions()
+				if u.selected != nil {
+					u.showDetail(*u.selected)
+				}
+			})
+		}()
+	}
+	u.keep = append(u.keep, &onResponse, dialog, entry)
+	dialog.ConnectResponse(&onResponse)
+	dialog.Present()
 }
 
 func (u *ui) renameSpeakerDialog(dir string, sp speakerInfo) {

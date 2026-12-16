@@ -491,6 +491,57 @@ func TestDeleteSession(t *testing.T) {
 	}
 }
 
+func TestNormalizeSessionName(t *testing.T) {
+	got, err := normalizeSessionName("  Sprint \t planning\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "Sprint planning" {
+		t.Errorf("name = %q", got)
+	}
+	if got, err := normalizeSessionName("   "); err != nil || got != "" {
+		t.Errorf("blank name = %q, %v", got, err)
+	}
+	if _, err := normalizeSessionName(strings.Repeat("x", maxSessionNameRunes+1)); err == nil {
+		t.Error("expected long name error")
+	}
+}
+
+func TestRenameSessionPersistsInManifestAndList(t *testing.T) {
+	root := t.TempDir()
+	a := New(root, t.TempDir())
+	s, err := createSession(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.renameSession(s.Dir, "  Weekly   sync "); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openSession(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Manifest.Name != "Weekly sync" {
+		t.Errorf("manifest name = %q", reopened.Manifest.Name)
+	}
+	sums, err := loadSessions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sums) != 1 || sums[0].Name != "Weekly sync" {
+		t.Errorf("summaries = %+v", sums)
+	}
+	if sameSummaries(sums, []sessionSummary{{Dir: sums[0].Dir, ID: sums[0].ID, Name: "Other", StartedAt: sums[0].StartedAt}}) {
+		t.Error("a renamed session should change the summary")
+	}
+	if err := a.renameSession(t.TempDir(), "Nope"); err == nil {
+		t.Error("rename outside sessions root should fail")
+	}
+	if err := a.renameSession(s.Dir, strings.Repeat("x", maxSessionNameRunes+1)); err == nil {
+		t.Error("long name should fail")
+	}
+}
+
 func TestLoadSessionsMarksInterruptedRecording(t *testing.T) {
 	root := t.TempDir()
 	stale, err := createSession(root)

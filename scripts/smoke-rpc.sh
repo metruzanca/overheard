@@ -79,6 +79,11 @@ if call Summarize /tmp/overheard-smoke-not-a-session general >/dev/null 2>&1; th
 	exit 1
 fi
 
+if call RenameSession /tmp/overheard-smoke-not-a-session "Not a session" >/dev/null 2>&1; then
+	echo "RenameSession should reject a path outside the sessions root" >&2
+	exit 1
+fi
+
 call SetSummaryConfig "" "" "" >/dev/null
 config=$(call SummaryConfig)
 expect "$config" '"ready":false'

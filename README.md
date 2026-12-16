@@ -23,7 +23,7 @@ ln -sf "$(command -v io.github.metruzanca.Overheard)" ~/.local/bin/overheard
 
 ## Usage
 
-Start and stop from the window button, the tray item, or `Ctrl+R`. Open on Startup in Settings starts the tray daemon at login. Closing the window exits the UI process; the tray icon keeps the daemon and any recording alive, and reopening it from the tray starts a fresh window. While recording, the tray icon switches from the speech bubble to the same bubble in red. The menu item becomes Stop Recording and the elapsed time is shown in the menu. Use the tray menu or `Ctrl+Q` to quit; Settings has the About dialog at the bottom.
+Start and stop from the window button, the tray item, or `Ctrl+R`. Type an optional name on the Record page before starting, or use Rename session in the ellipsis menu while viewing a session; an empty name falls back to the date and time. Open on Startup in Settings starts the tray daemon at login. Closing the window exits the UI process; the tray icon keeps the daemon and any recording alive, and reopening it from the tray starts a fresh window. While recording, the tray icon switches from the speech bubble to the same bubble in red. The menu item becomes Stop Recording and the elapsed time is shown in the menu. Use the tray menu or `Ctrl+Q` to quit; Settings has the About dialog at the bottom.
 
 Quitting from the tray while recording saves the audio for later transcription. Closing the window does not touch the recording; the daemon keeps it running.
 
@@ -50,7 +50,7 @@ In the Sessions page, select a session to read it and play it back. The pane sho
 
 ```
 $XDG_MUSIC_DIR/overheard/sessions/20261209-104256/
-  session.json      state, devices, part offsets
+  session.json      name, state, devices, part offsets
   mic.opus          your side, 48 kHz stereo
   system.opus       what the computer played
   mix.opus          derived mix for in-app playback

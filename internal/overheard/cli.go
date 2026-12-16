@@ -412,6 +412,9 @@ func writeSessionTable(cmd *cobra.Command, sessions []sessionSummary) error {
 func writeSessionDetail(cmd *cobra.Command, dir string, m sessionManifest, t *transcriptFile, summary *summaryFile) error {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Session:  %s\n", m.ID)
+	if m.Name != "" {
+		fmt.Fprintf(out, "Name:     %s\n", m.Name)
+	}
 	fmt.Fprintf(out, "Started:  %s\n", m.StartedAt.Local().Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(out, "Duration: %s\n", formatClock(m.DurationMs))
 	fmt.Fprintf(out, "Status:   %s\n", m.Status)

@@ -142,6 +142,10 @@ func RunGUI(sessionsDir, modelsDir string, hidden bool) {
 	gapp.ConnectActivate(&onActivate)
 
 	addAction(gapp, "toggle-recording", func() {
+		if u != nil {
+			u.toggleRecording()
+			return
+		}
 		if err := client.Toggle(); err != nil {
 			idle(func() { ensureUI().showError(err.Error()) })
 		}

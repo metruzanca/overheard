@@ -178,6 +178,35 @@ func (a *App) sessionDir(dir string) (string, error) {
 	return dir, nil
 }
 
+// renameSession changes the display name stored in session.json. The active
+// recording shares its session pointer with the daemon, so it can be renamed
+// while recording; an in-flight finalization is left alone.
+func (a *App) renameSession(dir, name string) error {
+	clean, err := normalizeSessionName(name)
+	if err != nil {
+		return err
+	}
+	dir, err = a.sessionDir(dir)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	active := a.sess
+	busy := a.busy
+	a.mu.Unlock()
+	if active != nil && active.Dir == dir {
+		return active.setName(clean)
+	}
+	if busy {
+		return fmt.Errorf("wait for the current session to finish")
+	}
+	s, err := openSession(dir)
+	if err != nil {
+		return err
+	}
+	return s.setName(clean)
+}
+
 // renameSessionSpeaker is the daemon-side rename guard. A live pipeline owns
 // its transcript, so it may not be edited.
 func (a *App) renameSessionSpeaker(dir, id, label string) error {
@@ -249,6 +278,15 @@ func (a *App) setError(err error) {
 }
 
 func (a *App) start() {
+	a.startNamed("")
+}
+
+func (a *App) startNamed(rawName string) {
+	name, err := normalizeSessionName(rawName)
+	if err != nil {
+		a.setError(err)
+		return
+	}
 	a.mu.Lock()
 	if a.rec != nil || a.busy {
 		a.mu.Unlock()
@@ -281,6 +319,13 @@ func (a *App) start() {
 	if err != nil {
 		a.finishStart(err)
 		return
+	}
+	if name != "" {
+		if err := s.setName(name); err != nil {
+			s.setStatus(statusFailed, err.Error())
+			a.finishStart(err)
+			return
+		}
 	}
 	s.setModel(m.Spec.ID)
 	s.setSummaryTemplate(a.settingsSnapshot().SummaryTemplate)
