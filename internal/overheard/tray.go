@@ -14,8 +14,9 @@ const (
 	menuInterface = "com.canonical.dbusmenu"
 	menuPath      = dbus.ObjectPath("/MenuBar")
 
-	watcherBus  = "org.kde.StatusNotifierWatcher"
-	watcherPath = dbus.ObjectPath("/StatusNotifierWatcher")
+	watcherBus       = "org.kde.StatusNotifierWatcher"
+	watcherPath      = dbus.ObjectPath("/StatusNotifierWatcher")
+	watcherInterface = "org.kde.StatusNotifierWatcher"
 )
 
 // The tray icons ship with the app in the hicolor theme. All use the same
@@ -80,7 +81,7 @@ type menuEvent struct {
 	Timestamp uint32
 }
 
-func startTray(onShow, onToggle, onQuit func()) (*tray, error) {
+func newTray(onShow, onToggle, onQuit func()) (*tray, error) {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return nil, fmt.Errorf("connect to session bus: %w", err)
@@ -109,13 +110,37 @@ func startTray(onShow, onToggle, onQuit func()) (*tray, error) {
 		return nil, err
 	}
 
-	watcher := conn.Object(watcherBus, watcherPath)
-	if err := watcher.Call("org.kde.StatusNotifierWatcher.RegisterStatusNotifierItem", 0, t.busName).Err; err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("register with StatusNotifierWatcher: %w", err)
-	}
-
 	return t, nil
+}
+
+// register asks the StatusNotifierWatcher to show the item. The watcher keeps
+// a list of items for its own lifetime, so this must run again after the
+// watcher process (for example a GNOME Shell extension reload) restarts.
+func (t *tray) register() error {
+	watcher := t.conn.Object(watcherBus, watcherPath)
+	if err := watcher.Call(watcherInterface+".RegisterStatusNotifierItem", 0, t.busName).Err; err != nil {
+		return fmt.Errorf("register with StatusNotifierWatcher: %w", err)
+	}
+	return nil
+}
+
+// watched reports whether the current watcher still lists this item.
+func (t *tray) watched() (bool, error) {
+	watcher := t.conn.Object(watcherBus, watcherPath)
+	variant, err := watcher.GetProperty(watcherInterface + ".RegisteredStatusNotifierItems")
+	if err != nil {
+		return false, err
+	}
+	var items []string
+	if err := variant.Store(&items); err != nil {
+		return false, fmt.Errorf("read watcher items: %w", err)
+	}
+	for _, item := range items {
+		if item == t.busName {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (t *tray) export() error {

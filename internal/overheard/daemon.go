@@ -4,7 +4,6 @@ package overheard
 
 import (
 	"context"
-	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -86,12 +85,14 @@ func (a *App) RunDaemon() {
 
 // trayRetryEvery is how often a daemon without a tray item asks the bus
 // again. Desktops that start their panel after session autostart need this,
-// and tray-less desktops simply keep failing quietly.
+// and tray-less desktops simply keep failing quietly. It is also the fallback
+// check for a watcher that reloaded without us seeing the name change.
 const trayRetryEvery = 10 * time.Second
 
 // trayRunner owns the tray item for the daemon's lifetime. Registration can
-// fail because the desktop has no StatusNotifier host yet, so it retries in
-// the background instead of leaving the session without a tray icon.
+// fail because the desktop has no StatusNotifier host yet, or the watcher can
+// go away when the shell reloads its extensions on lock screen. The runner
+// keeps the item exported and registers it again whenever the watcher returns.
 type trayRunner struct {
 	app      *App
 	quit     <-chan struct{}
@@ -99,62 +100,146 @@ type trayRunner struct {
 	onToggle func()
 	onQuit   func()
 
-	mu     sync.Mutex
-	t      *tray
-	closed bool
+	stop      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func (r *trayRunner) start() {
-	if _, err := r.register(); err != nil {
-		logf("tray icon unavailable: %v; retrying every %s", err, trayRetryEvery)
-		go r.retry()
-	}
+	r.stop = make(chan struct{})
+	r.done = make(chan struct{})
+	go r.run()
 }
 
-func (r *trayRunner) retry() {
+// run owns the tray connection. The tray item is exported once and kept for
+// the daemon lifetime; only the watcher registration is repeated.
+func (r *trayRunner) run() {
+	defer close(r.done)
 	tick := time.NewTicker(trayRetryEvery)
 	defer tick.Stop()
+
+	var t *tray
+	var watcherSignals <-chan *dbus.Signal
+	registered := false
+	loggedUnavailable := false
+
+	logUnavailable := func(err error) {
+		if loggedUnavailable {
+			return
+		}
+		loggedUnavailable = true
+		logf("tray icon unavailable: %v; retrying every %s", err, trayRetryEvery)
+	}
+	markDown := func() {
+		registered = false
+		r.app.trayUp.Store(false)
+	}
+
+	ensureTray := func() bool {
+		if t != nil {
+			return true
+		}
+		nt, err := newTray(r.onShow, r.onToggle, r.onQuit)
+		if err != nil {
+			logUnavailable(err)
+			return false
+		}
+		t = nt
+		if ch, err := watchWatcher(t.conn); err != nil {
+			logf("tray: watch StatusNotifierWatcher: %v", err)
+		} else {
+			watcherSignals = ch
+		}
+		go trayTicker(t, r.app, r.quit)
+		return true
+	}
+	register := func() {
+		if !ensureTray() {
+			return
+		}
+		if err := t.register(); err != nil {
+			markDown()
+			logUnavailable(err)
+			return
+		}
+		if !registered {
+			logf("tray icon registered")
+		}
+		registered = true
+		loggedUnavailable = false
+		r.app.trayUp.Store(true)
+	}
+
+	defer func() {
+		if t != nil {
+			t.Close()
+		}
+	}()
+
+	register()
 	for {
 		select {
-		case <-r.quit:
+		case <-r.stop:
 			return
+		case sig, ok := <-watcherSignals:
+			if !ok {
+				watcherSignals = nil
+				continue
+			}
+			if len(sig.Body) < 3 {
+				continue
+			}
+			owner, _ := sig.Body[2].(string)
+			if owner == "" {
+				if registered {
+					logf("tray: StatusNotifierWatcher disappeared")
+				}
+				markDown()
+				continue
+			}
+			// A new watcher starts with an empty item list.
+			markDown()
+			register()
 		case <-tick.C:
-			if _, err := r.register(); err == nil {
-				return
+			if !registered {
+				register()
+				continue
+			}
+			watched, err := t.watched()
+			if err != nil || !watched {
+				if err != nil {
+					logf("tray: watcher unavailable: %v", err)
+				} else {
+					logf("tray: indicator missing from watcher; re-registering")
+				}
+				markDown()
+				register()
 			}
 		}
 	}
 }
 
-func (r *trayRunner) register() (*tray, error) {
-	t, err := startTray(r.onShow, r.onToggle, r.onQuit)
-	if err != nil {
-		return nil, err
-	}
-
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		t.Close()
-		return nil, errors.New("tray already closed")
-	}
-	r.t = t
-	r.mu.Unlock()
-
-	r.app.trayUp.Store(true)
-	logf("tray icon registered")
-	go trayTicker(t, r.app, r.quit)
-	return t, nil
+func (r *trayRunner) close() {
+	r.closeOnce.Do(func() {
+		close(r.stop)
+		<-r.done
+	})
 }
 
-func (r *trayRunner) close() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.closed = true
-	if r.t != nil {
-		r.t.Close()
-		r.t = nil
+// watchWatcher reports when the StatusNotifierWatcher name changes owner, so
+// a re-enabled extension or restarted panel gets the item registered again.
+func watchWatcher(conn *dbus.Conn) (<-chan *dbus.Signal, error) {
+	if err := conn.AddMatchSignal(
+		dbus.WithMatchInterface("org.freedesktop.DBus"),
+		dbus.WithMatchMember("NameOwnerChanged"),
+		dbus.WithMatchObjectPath("/org/freedesktop/DBus"),
+		dbus.WithMatchArg(0, watcherBus),
+	); err != nil {
+		return nil, err
 	}
+	ch := make(chan *dbus.Signal, 8)
+	conn.Signal(ch)
+	return ch, nil
 }
 
 func trayTicker(t *tray, a *App, quit <-chan struct{}) {

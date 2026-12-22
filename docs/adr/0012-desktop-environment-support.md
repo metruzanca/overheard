@@ -46,7 +46,8 @@ Three rough edges showed up:
 - A tray-less session now stops recording when the window closes instead of
   leaving an orphan daemon. That is the same outcome as quitting from the
   tray, so audio is still saved.
-- Re-registering after the watcher process itself restarts is not handled.
-  Only startup races are.
+- Re-registering after the watcher process itself restarts was not handled in
+  this decision; [0017](0017-tray-registration-after-watcher-restart.md) adds
+  watcher change tracking and re-registration.
 - The tray retry is one cheap D-Bus call every ten seconds on sessions that
   never get a tray. It stops as soon as a watcher answers.
