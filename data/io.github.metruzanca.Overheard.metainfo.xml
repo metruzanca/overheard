@@ -51,6 +51,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.8.1" date="2026-12-23">
+      <description>
+        <p>The tray icon now reappears after a lock and unlock cycle or a panel restart.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-16">
       <description>
         <p>Recordings stream to disk as Ogg Opus parts and interrupted sessions recover after a crash.</p>
